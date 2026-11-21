@@ -8,18 +8,17 @@ $parseErrors = $null
 if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
-$outDir = Join-Path $projectRoot 'dist\TwinLink-1.3.1'
+$outDir = Join-Path $projectRoot 'dist\TwinLink-1.4.0'
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'src') -Filter '*.cs' | ForEach-Object FullName)
 & $compiler /nologo /utf8output /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll ('/out:' + (Join-Path $outDir 'TwinLink.exe')) $sources
 if ($LASTEXITCODE -ne 0) { throw '编译失败。' }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $outDir -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot 'CHANGELOG.md') -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'THIRD-PARTY.md') -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'docs\VALIDATION.md') -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'src\TwinLink.exe.config') -Destination $outDir -Force
-New-Item -ItemType Directory -Path (Join-Path $outDir 'scripts') -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Components.ps1') -Destination (Join-Path $outDir 'scripts') -Force
 if ($Test) {
     $testDir = Join-Path $projectRoot 'tests\output'
     New-Item -ItemType Directory -Path $testDir -Force | Out-Null

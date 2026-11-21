@@ -45,7 +45,7 @@ namespace TwinLink {
                 if(medium.tymed!=TYMED.TYMED_HGLOBAL||medium.unionmember==IntPtr.Zero)return null;
                 uint count=DragQueryFileW(medium.unionmember,UInt32.MaxValue,null,0);if(count==0||count>256)return null;
                 var paths=new string[count];
-                for(uint i=0;i<count;i++){uint length=DragQueryFileW(medium.unionmember,i,null,0);if(length==0||length>32767)return null;var name=new StringBuilder((int)length+1);if(DragQueryFileW(medium.unionmember,i,name,(uint)name.Capacity)!=length)return null;string path=name.ToString();if(!Path.IsPathRooted(path)||!File.Exists(path))return null;paths[i]=path;}
+                for(uint i=0;i<count;i++){uint length=DragQueryFileW(medium.unionmember,i,null,0);if(length==0||length>32767)return null;var name=new StringBuilder((int)length+1);if(DragQueryFileW(medium.unionmember,i,name,(uint)name.Capacity)!=length)return null;string path=name.ToString();if(!Path.IsPathRooted(path)||(!File.Exists(path)&&!Directory.Exists(path)))return null;paths[i]=path;}
                 return paths;
             }finally{ReleaseStgMedium(ref medium);}
         }

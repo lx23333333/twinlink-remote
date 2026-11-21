@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32;
+
+namespace TwinLink {
+    public static class HostHelpers {
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string RunName = "TwinLink";
+        const uint EsContinuous = 0x80000000;
+        const uint EsSystemRequired = 0x00000001;
+        const uint EsDisplayRequired = 0x00000002;
+
+        [DllImport("kernel32.dll")]
+        static extern uint SetThreadExecutionState(uint esFlags);
+
+        public static string StartupCommand(string exePath) {
+            return Core.Quote(Path.GetFullPath(exePath)) + " --minimized";
+        }
+
+        public static bool IsAutoStartEnabled() {
+            try {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKey, false)) {
+                    if (key == null) return false;
+                    string value = key.GetValue(RunName) as string;
+                    return !String.IsNullOrWhiteSpace(value);
+                }
+            } catch { return false; }
+        }
+
+        public static void SetAutoStart(bool enable, string exePath) {
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true)) {
+                if (key == null) throw new InvalidOperationException("无法访问当前用户的开机启动注册表项。");
+                if (enable) key.SetValue(RunName, StartupCommand(exePath), RegistryValueKind.String);
+                else if (key.GetValue(RunName) != null) key.DeleteValue(RunName, false);
+            }
+        }
+
+        public static bool SetKeepAwake(bool enable) {
+            try {
+                uint flags = enable ? (EsContinuous | EsSystemRequired | EsDisplayRequired) : EsContinuous;
+                return SetThreadExecutionState(flags) != 0;
+            } catch { return false; }
+        }
+
+        public static bool IsElevated() {
+            try {
+                using (var identity = WindowsIdentity.GetCurrent()) {
+                    var principal = new WindowsPrincipal(identity);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            } catch { return false; }
+        }
+
+        public static long DirectoryBytes(string path) {
+            if (String.IsNullOrEmpty(path) || !Directory.Exists(path)) return 0;
+            long total = 0;
+            try {
+                foreach (string file in Directory.GetFiles(path, "*", SearchOption.AllDirectories)) {
+                    try { total += new FileInfo(file).Length; } catch { }
+                }
+            } catch { }
+            return total;
+        }
+
+        public static string FormatBytes(long bytes) {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1024L * 1024) return (bytes / 1024.0).ToString("0.0") + " KB";
+            if (bytes < 1024L * 1024 * 1024) return (bytes / (1024.0 * 1024)).ToString("0.0") + " MB";
+            return (bytes / (1024.0 * 1024 * 1024)).ToString("0.00") + " GB";
+        }
+
+        public static long CacheBytes() {
+            return DirectoryBytes(Path.Combine(Core.Home, "session-cache")) + DirectoryBytes(Path.Combine(Core.Home, "session-outbox"));
+        }
+
+        public static int CleanCache(TimeSpan maxAge) {
+            int removed = 0;
+            DateTime cutoff = DateTime.UtcNow - maxAge;
+            foreach (string sub in new[] { "session-cache", "session-outbox" }) {
+                string root = Path.Combine(Core.Home, sub);
+                if (!Directory.Exists(root)) continue;
+                foreach (string dir in Directory.GetDirectories(root)) {
+                    try {
+                        if (maxAge == TimeSpan.Zero || Directory.GetLastWriteTimeUtc(dir) < cutoff) {
+                            Directory.Delete(dir, true);
+                            removed++;
+                        }
+                    } catch { }
+                }
+                foreach (string file in Directory.GetFiles(root)) {
+                    try {
+                        if (maxAge == TimeSpan.Zero || File.GetLastWriteTimeUtc(file) < cutoff) {
+                            File.Delete(file);
+                            removed++;
+                        }
+                    } catch { }
+                }
+            }
+            return removed;
+        }
+
+        public static void TryDeleteFile(string path) {
+            if (String.IsNullOrEmpty(path)) return;
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+    }
+}

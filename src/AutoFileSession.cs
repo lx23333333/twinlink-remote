@@ -35,6 +35,9 @@ namespace TwinLink {
             if(peers!=null)foreach(var entry in peers.Values){var peer=entry as Dictionary<string,object>;if(peer==null)continue;network.Peers.Add(new AutoPeer{IP=IPv4(peer),Host=String(peer,"HostName"),Dns=String(peer,"DNSName").TrimEnd('.'),User=Number(peer,"UserID"),Online=Flag(peer,"Online"),Tagged=Array(peer,"Tags").Length!=0,Shared=Flag(peer,"ShareeNode")||Number(peer,"AltSharerUserID")!=0});}
             return network;
         }
+        public AutoPeer[] EligiblePeers(){
+            return Peers.Where(p=>p.User==User&&!p.Tagged&&!p.Shared&&!System.String.IsNullOrEmpty(p.IP)).OrderByDescending(p=>p.Online).ThenBy(p=>p.Host??p.IP,StringComparer.OrdinalIgnoreCase).ToArray();
+        }
         public AutoPeer Resolve(string host){
             host=Core.ValidateHost(host).TrimEnd('.');
             var matches=Peers.Where(p=>p.IP==host||System.String.Equals(p.Host,host,StringComparison.OrdinalIgnoreCase)||System.String.Equals(p.Dns,host,StringComparison.OrdinalIgnoreCase)||System.String.Equals((p.Dns??"").Split('.')[0],host,StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -46,11 +49,11 @@ namespace TwinLink {
     }
     public class FileControl {
         public int Version=1;
-        public string Action,Session,Nonce,Key,Error;
+        public string Action,Session,Nonce,Key,Error,Build;
         public bool Accepted,Live;
     }
     public static class FileControlWire {
-        public static async Task Write(Stream stream,FileControl message){byte[] bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(message));if(bytes.Length>16384)throw new InvalidDataException("会话消息过大。");byte[] size=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(bytes.Length));await stream.WriteAsync(size,0,size.Length).ConfigureAwait(false);await stream.WriteAsync(bytes,0,bytes.Length).ConfigureAwait(false);}
+        public static async Task Write(Stream stream,FileControl message){if(String.IsNullOrEmpty(message.Build))message.Build=Core.Build;byte[] bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(message));if(bytes.Length>16384)throw new InvalidDataException("会话消息过大。");byte[] size=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(bytes.Length));await stream.WriteAsync(size,0,size.Length).ConfigureAwait(false);await stream.WriteAsync(bytes,0,bytes.Length).ConfigureAwait(false);}
         static async Task ReadExact(Stream stream,byte[] data){int offset=0;while(offset<data.Length){int count=await stream.ReadAsync(data,offset,data.Length-offset).ConfigureAwait(false);if(count==0)throw new EndOfStreamException();offset+=count;}}
         public static async Task<FileControl> Read(Stream stream){var size=new byte[4];await ReadExact(stream,size).ConfigureAwait(false);int length=IPAddress.NetworkToHostOrder(BitConverter.ToInt32(size,0));if(length<=0||length>16384)throw new InvalidDataException("会话消息长度无效。");var data=new byte[length];await ReadExact(stream,data).ConfigureAwait(false);var result=new JavaScriptSerializer{MaxJsonLength=16384,RecursionLimit=8}.Deserialize<FileControl>(Encoding.UTF8.GetString(data));if(result==null||result.Version!=1)throw new InvalidDataException("会话协议不兼容，请更新两端 TwinLink。");return result;}
         public static async Task<T> Deadline<T>(Task<T> operation,TcpClient client,int timeout){if(await Task.WhenAny(operation,Task.Delay(timeout)).ConfigureAwait(false)!=operation){client.Close();var observed=operation.ContinueWith(t=>{var ignored=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);throw new TimeoutException("文件会话连接超时。请确认对方已运行新版 TwinLink，并允许其通过 Windows 防火墙。");}return await operation.ConfigureAwait(false);}
@@ -100,6 +103,7 @@ namespace TwinLink {
     }
     public class AutoFilesService : IDisposable {
         public const int ControlPort=48179;
+        public const int ClipPort=48180;
         readonly SynchronizationContext ui;
         readonly Func<string,FileControl,Task<FileControl>> onControl;
         AutoFileListener listener;

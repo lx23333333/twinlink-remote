@@ -14,9 +14,12 @@ namespace TwinLink {
         public string Codec = "auto";
         public bool Fullscreen = true;
         public bool Overlay = false;
+        public bool KeepAwake = false;
         public string MoonlightPath = "";
     }
     public static class Core {
+        // 三段的程序集版本，例如 "1.3.2"。同时用于窗口标题、会话握手和更新比较，避免多处硬编码版本号。
+        public static readonly string Build = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         public static string Home {
             get { return Environment.GetEnvironmentVariable("TWINLINK_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwinLink"); }
         }

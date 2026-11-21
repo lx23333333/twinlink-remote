@@ -43,7 +43,10 @@ namespace TwinLink {
                 CheckOverlayDefaults();
                 CheckForeignDropRegistration();
                 CheckNativeDropPolicy();
-                Console.WriteLine("PASS: "+count+" checks (address validation, native quoting, quality arguments, settings, form).");return 0;
+                CheckAutoPeersAndPresets();
+                CheckFolderTransferAndCache();
+                CheckSessionChannelAndUpdater();
+                Console.WriteLine("PASS: "+count+" checks (address validation, native quoting, quality arguments, settings, form, folders, cache, channel).");return 0;
             } catch(Exception ex) {Console.Error.WriteLine(ex);return 1;}
         }
         static void Fails(Action action,string reason){bool failed=false;try{action();}catch(Exception ex){if(ex is System.IO.InvalidDataException||ex is ArgumentException)failed=true;else throw;}Check(failed,reason);}
@@ -232,6 +235,100 @@ namespace TwinLink {
             int n=0;
             foreach(Control c in root.Controls) {var combo=c as ComboBox;if(combo!=null){Check(combo.SelectedIndex>=0&&!String.IsNullOrEmpty(combo.Text),"Selected combo value");n++;}n+=CombosValid(c);}
             return n;
+        }
+        static void CheckAutoPeersAndPresets() {
+            var peers = new System.Collections.Generic.Dictionary<string,object>{
+                {"k1", new {UserID=123,Online=false,Tags=new string[0],ShareeNode=false,TailscaleIPs=new[]{"100.64.1.10"},HostName="offline-pc",DNSName="offline-pc.ts.net."}},
+                {"k2", new {UserID=123,Online=true,Tags=new string[0],ShareeNode=false,TailscaleIPs=new[]{"100.64.1.2"},HostName="online-pc",DNSName="online-pc.ts.net."}},
+                {"k3", new {UserID=456,Online=true,Tags=new string[0],ShareeNode=false,TailscaleIPs=new[]{"100.64.1.3"},HostName="other-user",DNSName="other.ts.net."}},
+                {"k4", new {UserID=123,Online=true,Tags=new[]{"tag:srv"},ShareeNode=false,TailscaleIPs=new[]{"100.64.1.4"},HostName="tagged",DNSName="tagged.ts.net."}},
+                {"k5", new {UserID=123,Online=true,Tags=new string[0],ShareeNode=true,TailscaleIPs=new[]{"100.64.1.5"},HostName="shared",DNSName="shared.ts.net."}}
+            };
+            string json = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new{BackendState="Running",Self=new{UserID=123,TailscaleIPs=new[]{"100.64.1.1"},Tags=new string[0]},Peer=peers});
+            var eligible = AutoNetwork.Parse(json).EligiblePeers();
+            Check(eligible.Length==2&&eligible[0].Host=="online-pc"&&eligible[0].Online&&eligible[1].Host=="offline-pc"&&!eligible[1].Online,"EligiblePeers filters personal peers and sorts online first");
+            var s = new Settings{Host="100.64.1.2",KeepAwake=true};Core.Save(s);Check(Core.Load().KeepAwake,"KeepAwake setting persists");
+            using(var form=new MainForm(true)){
+                Check(FindButton(form,"选择设备")!=null,"Device picker button exists");
+                Check(FindButton(form,"中继 60/10M")!=null,"Quality preset button exists");
+            }
+        }
+        static void CheckFolderTransferAndCache() {
+            string root = Path.Combine(Core.Home,"folder-tests-"+Guid.NewGuid().ToString("N"));
+            string srcDir = Path.Combine(root,"项目资料");
+            Directory.CreateDirectory(Path.Combine(srcDir,"子目录"));
+            File.WriteAllText(Path.Combine(srcDir,"说明.txt"),"root-file");
+            File.WriteAllText(Path.Combine(srcDir,"子目录","数据.txt"),"nested-file");
+            string singleFile = Path.Combine(root,"单文件.txt");
+            File.WriteAllText(singleFile,"single");
+
+            // NativeFileDrop accepts directory
+            var dropList = new System.Collections.Specialized.StringCollection();dropList.Add(srcDir);dropList.Add(singleFile);
+            var dropObj = new DataObject();dropObj.SetFileDropList(dropList);
+            string[] readDrop = NativeFileDrop.ReadFiles((System.Runtime.InteropServices.ComTypes.IDataObject)dropObj);
+            Check(readDrop!=null&&readDrop.Length==2&&readDrop[0]==srcDir,"NativeFileDrop accepts directories");
+
+            // PrepareTransferItems zips folder and preserves single file
+            string tempZip = Path.Combine(root,"tmp-zip");
+            bool[] isDir;
+            string[] prepared = BridgePacket.PrepareTransferItems(new[]{srcDir,singleFile},tempZip,out isDir);
+            Check(prepared.Length==2&&isDir[0]&&!isDir[1]&&File.Exists(prepared[0])&&prepared[1]==singleFile,"Folder auto-zipped while file kept intact");
+
+            // Roundtrip through signed BridgePacket
+            byte[] key = BridgePacket.Key(BridgePacket.NewKey());
+            string packet = Path.Combine(root,"folder.tlbridge");
+            var msg = BridgePacket.Message(Guid.NewGuid().ToString("N"),"100.64.1.1","100.64.1.2","drop");
+            BridgePacket.Write(packet,msg,prepared,key,isDir);
+            string recv = Path.Combine(root,"recv");
+            var decoded = BridgePacket.Read(packet,"100.64.1.1","100.64.1.2",key,recv);
+            Check(decoded.Files.Length==2&&decoded.Files[0].IsDirectory&&!decoded.Files[1].IsDirectory,"BridgePacket preserves IsDirectory flag");
+
+            // Extract twice without overwriting
+            string target = Path.Combine(root,"target");Directory.CreateDirectory(target);
+            string first = BridgePacket.ExtractFolderWithoutOverwrite(Path.Combine(recv,decoded.Files[0].Name),target,decoded.Files[0].Name);
+            string second = BridgePacket.ExtractFolderWithoutOverwrite(Path.Combine(recv,decoded.Files[0].Name),target,decoded.Files[0].Name);
+            Check(first!=second&&File.ReadAllText(Path.Combine(first,"子目录","数据.txt"))=="nested-file"&&File.ReadAllText(Path.Combine(second,"说明.txt"))=="root-file","Folder extraction preserves hierarchy and avoids overwrite");
+
+            // Zip Slip rejection
+            string evilZip = Path.Combine(root,"evil.zip");
+            using(var fs=new FileStream(evilZip,FileMode.Create))using(var zip=new System.IO.Compression.ZipArchive(fs,System.IO.Compression.ZipArchiveMode.Create)){
+                using(var entry=zip.CreateEntry("../escaped.txt").Open()){byte[] b=System.Text.Encoding.UTF8.GetBytes("bad");entry.Write(b,0,b.Length);}
+            }
+            Fails(()=>BridgePacket.ExtractFolderWithoutOverwrite(evilZip,target,"evil.zip"),"Zip Slip traversal rejected");
+
+            // HostHelpers startup command, format bytes, cache cleanup
+            string startCmd = HostHelpers.StartupCommand(@"C:\Tools\Twin Link\TwinLink.exe");
+            Check(startCmd.Contains("--minimized")&&startCmd.StartsWith("\""),"Startup command quotes path and passes --minimized");
+            Check(HostHelpers.FormatBytes(512)=="512 B"&&HostHelpers.FormatBytes(2048).EndsWith("KB"),"FormatBytes formats sizes");
+            string cacheFile = Path.Combine(Core.Home,"session-cache","old-test.tmp");
+            Directory.CreateDirectory(Path.GetDirectoryName(cacheFile));
+            File.WriteAllText(cacheFile,"cached");
+            Check(HostHelpers.CacheBytes()>0,"CacheBytes reports non-zero cache size");
+            Check(HostHelpers.CleanCache(TimeSpan.Zero)>=1&&!File.Exists(cacheFile),"CleanCache removes cached items");
+            HostHelpers.TryDeleteFile(packet);
+            Check(!File.Exists(packet),"TryDeleteFile removes processed packet");
+        }
+        static void CheckSessionChannelAndUpdater() {
+            byte[] key = BridgePacket.Key(BridgePacket.NewKey());
+            var receivedClip = new System.Threading.Tasks.TaskCompletionSource<ClipContent>();
+            using(var host = new ClipHost("127.0.0.1",0,key)) {
+                host.Connected += ch => {
+                    ch.Received += c => receivedClip.TrySetResult(c);
+                };
+                using(var client = SessionChannel.Open("127.0.0.1","127.0.0.1",host.Port,key,4000)) {
+                    var payload = new ClipContent{Text="你好 TwinLink 1.4",Html=System.Text.Encoding.UTF8.GetBytes("<b>ok</b>"),Png=new byte[]{137,80,78,71}};
+                    client.Send(payload);
+                    var done = System.Threading.Tasks.Task.WhenAny(receivedClip.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(done==receivedClip.Task,"SessionChannel delivers clipboard frame over loopback");
+                    var got = receivedClip.Task.GetAwaiter().GetResult();
+                    Check(got.Text==payload.Text&&got.Html.Length==payload.Html.Length&&got.Png.Length==4,"Clipboard text/html/png survives roundtrip");
+                }
+                bool wrongKeyFailed = false;
+                try { using(var bad = SessionChannel.Open("127.0.0.1","127.0.0.1",host.Port,new byte[32],2000)){} } catch { wrongKeyFailed = true; }
+                Check(wrongKeyFailed,"SessionChannel rejects mismatched HMAC key");
+            }
+            Fails(()=>Updater.Stage(new byte[32*1024]),"Updater rejects non-PE payload");
+            Fails(()=>Updater.Stage(File.ReadAllBytes(Application.ExecutablePath)),"Updater rejects equal version");
         }
     }
 }

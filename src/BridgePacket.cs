@@ -7,7 +7,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 
 namespace TwinLink {
-    public class BridgeFile { public string Name; public long Size; public string Hash; }
+    public class BridgeFile { public string Name; public long Size; public string Hash; public bool IsDirectory; }
     public class BridgeMessage {
         public int Version=1;
         public string Id;
@@ -39,10 +39,74 @@ namespace TwinLink {
             if((message.Action=="clipboard"||message.Action=="drop")&&message.Files.Length==0)throw new InvalidDataException("文件请求为空。");
             if(message.Action!="clipboard"&&message.Action!="drop"&&message.Files.Length!=0)throw new InvalidDataException("控制消息不能携带文件。");
         }
-        public static void Write(string packet,BridgeMessage message,string[] paths,byte[] key) {
+        public static string[] PrepareTransferItems(string[] inputPaths,string tempDir,out bool[] isDirectory) {
+            if(inputPaths==null||inputPaths.Length==0)throw new ArgumentException("没有可传输的文件或文件夹。");
+            if(inputPaths.Length>256)throw new ArgumentException("一次最多传输 256 个项目。");
+            var prepared=new string[inputPaths.Length];
+            isDirectory=new bool[inputPaths.Length];
+            for(int i=0;i<inputPaths.Length;i++) {
+                string full=Path.GetFullPath(inputPaths[i]);
+                if(File.Exists(full)){prepared[i]=full;isDirectory[i]=false;continue;}
+                if(Directory.Exists(full)){
+                    Directory.CreateDirectory(tempDir);
+                    string trimmed=full.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+                    string folderName=Path.GetFileName(trimmed);
+                    if(String.IsNullOrWhiteSpace(folderName))throw new ArgumentException("不支持直接传输整个磁盘根目录。");
+                    string sub=Path.Combine(tempDir,i.ToString());
+                    Directory.CreateDirectory(sub);
+                    string zipPath=Path.Combine(sub,folderName+".zip");
+                    ZipFile.CreateFromDirectory(full,zipPath,CompressionLevel.Fastest,false);
+                    prepared[i]=zipPath;isDirectory[i]=true;continue;
+                }
+                throw new FileNotFoundException("文件或文件夹不存在："+full);
+            }
+            return prepared;
+        }
+        public static string ExtractFolderWithoutOverwrite(string zipPath,string targetParent,string archiveName) {
+            if(!Directory.Exists(targetParent))throw new DirectoryNotFoundException("目标文件夹不存在。");
+            string baseName=Path.GetFileNameWithoutExtension(archiveName);
+            if(String.IsNullOrWhiteSpace(baseName)||baseName=="."||baseName=="..")baseName="TwinLinkFolder";
+            string dest=null;
+            for(int i=0;i<10000;i++){
+                string candidate=Path.Combine(targetParent,baseName+(i==0?"":" ("+i+")"));
+                if(!Directory.Exists(candidate)&&!File.Exists(candidate)){dest=candidate;break;}
+            }
+            if(dest==null)throw new IOException("同名文件夹过多，无法生成新文件夹名。");
+            Directory.CreateDirectory(dest);
+            string fullDest=Path.GetFullPath(dest);
+            if(!fullDest.EndsWith(Path.DirectorySeparatorChar.ToString()))fullDest+=Path.DirectorySeparatorChar;
+            try {
+                using(var zip=ZipFile.OpenRead(zipPath)) {
+                    long totalExtracted=0;
+                    foreach(var entry in zip.Entries) {
+                        string relative=entry.FullName.Replace('/','\\');
+                        string targetPath=Path.GetFullPath(Path.Combine(fullDest,relative));
+                        if(!targetPath.StartsWith(fullDest,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("压缩包包含越界路径。");
+                        if(String.IsNullOrEmpty(entry.Name)) {
+                            Directory.CreateDirectory(targetPath);
+                        } else {
+                            Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
+                            using(var input=entry.Open())using(var output=new FileStream(targetPath,FileMode.CreateNew,FileAccess.Write)) {
+                                byte[] buf=new byte[65536];int read;
+                                while((read=input.Read(buf,0,buf.Length))>0){
+                                    totalExtracted=checked(totalExtracted+read);
+                                    if(totalExtracted>MaxBytes)throw new InvalidDataException("解压后的文件夹总大小超过 2 GB 上限。");
+                                    output.Write(buf,0,read);
+                                }
+                            }
+                        }
+                    }
+                }
+                return dest;
+            } catch {
+                try{if(Directory.Exists(dest))Directory.Delete(dest,true);}catch{}
+                throw;
+            }
+        }
+        public static void Write(string packet,BridgeMessage message,string[] paths,byte[] key,bool[] isDirectory=null) {
             if(paths.Length>256)throw new ArgumentException("一次最多传输 256 个文件。");
             long total=0;foreach(string path in paths){var info=new FileInfo(path);if(!info.Exists)throw new FileNotFoundException("文件不存在："+path);if(info.Length>MaxBytes||(total=checked(total+info.Length))>MaxBytes)throw new ArgumentException("本版会话助手每批最多支持 2 GB 文件。");}
-            message.Files=paths.Select(path=>{var info=new FileInfo(path);if(!info.Exists)throw new FileNotFoundException("文件不存在："+path);using(var input=info.OpenRead())return new BridgeFile{Name=info.Name,Size=info.Length,Hash=Hash(input)};}).ToArray();
+            message.Files=paths.Select((path,index)=>{var info=new FileInfo(path);if(!info.Exists)throw new FileNotFoundException("文件不存在："+path);using(var input=info.OpenRead())return new BridgeFile{Name=info.Name,Size=info.Length,Hash=Hash(input),IsDirectory=isDirectory!=null&&index<isDirectory.Length&&isDirectory[index]};}).ToArray();
             Validate(message,message.From,message.To);
             byte[] json=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(message));
             if(json.Length>65536)throw new InvalidDataException("文件清单过大。");
