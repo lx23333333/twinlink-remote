@@ -30,6 +30,9 @@ namespace TwinLink {
         IntPtr window;
         bool disposed,validDrag;
         public IntPtr Window {get{return window;}}
+        public bool HasActiveDrag {get{return validDrag;}}
+        public event Action DragExited;
+        public event Action DragEntered;
         public NativeFileDrop(Func<bool> enabled,Action<string[]> onDrop){eligible=enabled;received=onDrop;int result=OleInitialize(IntPtr.Zero);if(result<0)Marshal.ThrowExceptionForHR(result);}
         public void Attach(IntPtr target){
             if(disposed)throw new ObjectDisposedException("NativeFileDrop");if(window==target)return;Detach();if(target==IntPtr.Zero)return;
@@ -52,15 +55,40 @@ namespace TwinLink {
         bool CanReceive(){try{return !disposed&&window!=IntPtr.Zero&&eligible();}catch{return false;}}
         public int DragEnter(IDataObject data,uint keys,DropPoint point,ref uint effect){
             validDrag=false;try{validDrag=CanReceive()&&(effect&1)!=0&&ReadFiles(data)!=null;}catch{}
-            effect=validDrag?1u:0u;return 0;
+            effect=validDrag?1u:0u;
+            if(validDrag){var h=DragEntered;if(h!=null)try{h();}catch{}}
+            else{var h=DragExited;if(h!=null)try{h();}catch{}}
+            return 0;
         }
         public int DragOver(uint keys,DropPoint point,ref uint effect){effect=validDrag&&CanReceive()&&(effect&1)!=0?1u:0u;return 0;}
-        public int DragLeave(){validDrag=false;return 0;}
+        public int DragLeave(){validDrag=false;var h=DragExited;if(h!=null)try{h();}catch{}return 0;}
         public int Drop(IDataObject data,uint keys,DropPoint point,ref uint effect){
             bool accepted=validDrag&&CanReceive()&&(effect&1)!=0;validDrag=false;effect=0;
+            var h=DragExited;if(h!=null)try{h();}catch{}
             try{if(accepted){var paths=ReadFiles(data);if(paths!=null){received(paths);effect=1;}}}catch{}
             return 0;
         }
         public void Dispose(){if(disposed)return;Detach();disposed=true;OleUninitialize();}
+    }
+
+    // 本进程透明 OLE 拖拽接收层（Opacity=1%，肉眼不可见，无蓝色遮罩）：
+    // 解决跨进程对 Moonlight (SDL2/Qt) HWND 调用 RegisterDragDrop 返回 0x80040101 或无法跨进程封送的问题。
+    // 仅当用户在 Moonlight 之外（如资源管理器/桌面）按下鼠标并移入 Moonlight 窗口时短暂贴合，非文件拖拽 250ms 内自动退避，绝不干扰游戏内操作。
+    public sealed class DropCatcherForm : System.Windows.Forms.Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override System.Windows.Forms.CreateParams CreateParams {
+            get {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080 | 0x00000008 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+        public DropCatcherForm() {
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+            BackColor = System.Drawing.Color.Black;
+            Opacity = 0.01;
+        }
     }
 }

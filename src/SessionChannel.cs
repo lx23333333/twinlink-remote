@@ -14,13 +14,23 @@ namespace TwinLink {
     // 目前承载两类载荷：剪贴板快照（Clip）与更新包（Update）。握手用本次会话的一次性密钥做 HMAC 校验。
     public class SessionChannel : IDisposable {
         public const int MaxFrame=20*1024*1024;
-        const byte Hello=1,Ok=3,Clip=4,Bye=5,Update=6;
+        public const int MaxFileFrame=64*1024*1024;
+        public const int ChunkSize=64*1024;
+        const byte Hello=1,Ok=3,Clip=4,Bye=5,Update=6,FilePacket=7,FileChunkStart=8,FileChunkData=9,FileChunkEnd=10,PrivacyCommand=11,FileChunkAbort=12;
         readonly TcpClient client;
         readonly NetworkStream stream;
         readonly object sendGate=new object();
         bool closed,disposed;
+        string activeStreamId,activeStreamPath;
+        FileStream activeStream;
+        long activeStreamTotal,activeStreamReceived;
+        DateTime lastProgressReport;
         public event Action<ClipContent> Received;
         public event Action<byte[]> UpdateReceived;
+        public event Action<byte[]> FileReceived;
+        public event Action<string> FileStreamReceived;
+        public event Action<long,long> FileProgress;
+        public event Action<bool,bool> PrivacyReceived;
         public event Action<string> Closed;
         SessionChannel(TcpClient socket){client=socket;stream=socket.GetStream();}
         public static string Mac(byte[] key,string nonce){
@@ -59,13 +69,19 @@ namespace TwinLink {
             string reason="对方已停止剪贴板同步。";
             try{
                 while(!closed){
-                    byte[] frame=ReadFrame(MaxFrame);
+                    byte[] frame=ReadFrame(MaxFileFrame);
                     if(frame[0]==Clip){var handler=Received;if(handler!=null)handler(Decode(frame,1,frame.Length-1));}
                     else if(frame[0]==Update){byte[] package=new byte[frame.Length-1];Buffer.BlockCopy(frame,1,package,0,package.Length);var handler=UpdateReceived;if(handler!=null)handler(package);}
+                    else if(frame[0]==FilePacket){byte[] packet=new byte[frame.Length-1];Buffer.BlockCopy(frame,1,packet,0,packet.Length);var handler=FileReceived;if(handler!=null)handler(packet);}
+                    else if(frame[0]==FileChunkStart)HandleChunkStart(frame);
+                    else if(frame[0]==FileChunkData)HandleChunkData(frame);
+                    else if(frame[0]==FileChunkEnd)HandleChunkEnd(frame);
+                    else if(frame[0]==FileChunkAbort)AbortActiveStream();
+                    else if(frame[0]==PrivacyCommand){if(frame.Length>=3){var handler=PrivacyReceived;if(handler!=null)handler(frame[1]!=0,frame[2]!=0);}}
                     else if(frame[0]==Bye)break;
                 }
             }catch(ObjectDisposedException){}catch(IOException){}catch(Exception ex){reason=ex.Message;}
-            finally{Close();var handler=Closed;if(handler!=null)try{handler(reason);}catch{}}
+            finally{AbortActiveStream();Close();var handler=Closed;if(handler!=null)try{handler(reason);}catch{}}
         }
         public void Send(ClipContent content){
             if(content==null)return;
@@ -76,11 +92,109 @@ namespace TwinLink {
             if(package.Length>MaxFrame-1)throw new InvalidDataException("更新包超过通道上限。");
             Write(Update,package);
         }
-        void Write(byte kind,byte[] payload){
+        public void SendFilePacket(byte[] packet){
+            if(packet==null||packet.Length==0)throw new ArgumentException("文件包为空。");
+            if(packet.Length>MaxFileFrame-1)throw new InvalidDataException("文件包超过直传通道上限。");
+            Write(FilePacket,packet,MaxFileFrame);
+        }
+        public void SendPrivacy(bool shield,bool mute){
+            Write(PrivacyCommand,new byte[]{shield?(byte)1:(byte)0,mute?(byte)1:(byte)0});
+        }
+        // 64KB 流式分块直传：支持最大 10GB 文件包，内存占用恒定，支持随时取消与远控期间自动限速（MB/s）。
+        public void SendFileStream(string filePath,Action<long,long> progress=null,int maxMegabytesPerSec=0,CancellationToken token=default(CancellationToken)){
+            var info=new FileInfo(filePath);
+            if(!info.Exists)throw new FileNotFoundException("待发送文件包不存在。",filePath);
+            long total=info.Length;
+            if(total<=0||total>BridgePacket.MaxBytes+4*1024*1024)throw new InvalidDataException("文件包大小超出范围。");
+            byte[] idBytes=Guid.NewGuid().ToByteArray();
+            byte[] startPayload=new byte[24];
+            Buffer.BlockCopy(idBytes,0,startPayload,0,16);
+            byte[] lenBytes=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(total));
+            Buffer.BlockCopy(lenBytes,0,startPayload,16,8);
+            Write(FileChunkStart,startPayload);
+            long sent=0;
+            DateTime startUtc=DateTime.UtcNow,lastReport=DateTime.MinValue;
+            try{
+                using(var fs=File.OpenRead(filePath)){
+                    byte[] buf=new byte[ChunkSize];
+                    int read;
+                    while((read=fs.Read(buf,0,buf.Length))>0){
+                        token.ThrowIfCancellationRequested();
+                        if(closed)throw new IOException("通道已关闭。");
+                        byte[] chunk=new byte[16+read];
+                        Buffer.BlockCopy(idBytes,0,chunk,0,16);
+                        Buffer.BlockCopy(buf,0,chunk,16,read);
+                        Write(FileChunkData,chunk);
+                        sent+=read;
+                        if(maxMegabytesPerSec>0){
+                            double expectedSec=sent/(maxMegabytesPerSec*1024.0*1024.0);
+                            double actualSec=(DateTime.UtcNow-startUtc).TotalSeconds;
+                            if(expectedSec>actualSec){
+                                int sleepMs=(int)Math.Min(100,(expectedSec-actualSec)*1000.0);
+                                if(sleepMs>2)Thread.Sleep(sleepMs);
+                            }
+                        }
+                        if(progress!=null&&(sent==total||(DateTime.UtcNow-lastReport).TotalMilliseconds>=120)){
+                            lastReport=DateTime.UtcNow;
+                            try{progress(sent,total);}catch{}
+                        }
+                    }
+                }
+                Write(FileChunkEnd,idBytes);
+            }catch(OperationCanceledException){
+                try{Write(FileChunkAbort,idBytes);}catch{}
+                throw;
+            }
+        }
+        void HandleChunkStart(byte[] frame){
+            if(frame.Length!=25)throw new InvalidDataException("分块起始帧无效。");
+            AbortActiveStream();
+            byte[] idBytes=new byte[16];Buffer.BlockCopy(frame,1,idBytes,0,16);
+            long total=IPAddress.NetworkToHostOrder(BitConverter.ToInt64(frame,17));
+            if(total<=0||total>BridgePacket.MaxBytes+4*1024*1024)throw new InvalidDataException("分块文件大小无效。");
+            string dir=Path.Combine(Core.Home,"session-cache");Directory.CreateDirectory(dir);
+            activeStreamId=new Guid(idBytes).ToString("N");
+            activeStreamPath=Path.Combine(dir,"stream-"+activeStreamId+".tlbridge");
+            activeStreamTotal=total;activeStreamReceived=0;lastProgressReport=DateTime.MinValue;
+            activeStream=new FileStream(activeStreamPath,FileMode.Create,FileAccess.Write,FileShare.None);
+        }
+        void HandleChunkData(byte[] frame){
+            if(frame.Length<=17||activeStream==null)return;
+            byte[] idBytes=new byte[16];Buffer.BlockCopy(frame,1,idBytes,0,16);
+            if(new Guid(idBytes).ToString("N")!=activeStreamId)return;
+            int count=frame.Length-17;
+            if(activeStreamReceived+count>activeStreamTotal){AbortActiveStream();throw new InvalidDataException("分块数据超出声明大小。");}
+            activeStream.Write(frame,17,count);
+            activeStreamReceived+=count;
+            var p=FileProgress;
+            if(p!=null&&(activeStreamReceived==activeStreamTotal||(DateTime.UtcNow-lastProgressReport).TotalMilliseconds>=150)){
+                lastProgressReport=DateTime.UtcNow;
+                try{p(activeStreamReceived,activeStreamTotal);}catch{}
+            }
+        }
+        void HandleChunkEnd(byte[] frame){
+            if(frame.Length!=17||activeStream==null)return;
+            byte[] idBytes=new byte[16];Buffer.BlockCopy(frame,1,idBytes,0,16);
+            if(new Guid(idBytes).ToString("N")!=activeStreamId)return;
+            string completedPath=activeStreamPath;
+            long received=activeStreamReceived,total=activeStreamTotal;
+            try{activeStream.Flush();activeStream.Dispose();}catch{}
+            activeStream=null;activeStreamId=null;activeStreamPath=null;
+            if(received!=total){HostHelpers.TryDeleteFile(completedPath);return;}
+            var handler=FileStreamReceived;
+            if(handler!=null)handler(completedPath);
+            else HostHelpers.TryDeleteFile(completedPath);
+        }
+        void AbortActiveStream(){
+            if(activeStream!=null){try{activeStream.Dispose();}catch{}activeStream=null;}
+            if(!String.IsNullOrEmpty(activeStreamPath)){HostHelpers.TryDeleteFile(activeStreamPath);activeStreamPath=null;}
+            activeStreamId=null;
+        }
+        void Write(byte kind,byte[] payload,int limit=MaxFrame){
             lock(sendGate){
                 if(closed)throw new IOException("剪贴板通道已关闭。");
                 int length=payload.Length+1;
-                if(length>MaxFrame)throw new InvalidDataException("剪贴板内容过大。");
+                if(length>limit)throw new InvalidDataException("剪贴板内容过大。");
                 byte[] header=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(length));
                 stream.Write(header,0,4);stream.WriteByte(kind);
                 if(payload.Length>0)stream.Write(payload,0,payload.Length);

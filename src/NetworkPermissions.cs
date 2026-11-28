@@ -19,9 +19,23 @@ namespace TwinLink {
             object policy=null;
             try{
                 policy=Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2"));dynamic firewall=policy;
+                CleanStale(firewall,FileRule);
+                CleanStale(firewall,ClipRule);
                 Add(firewall,FileRule,"Allow this TwinLink program to negotiate file sessions with personal Tailscale devices.",AutoFilesService.ControlPort);
                 Add(firewall,ClipRule,"Allow this TwinLink program to sync clipboard with personal Tailscale devices.",AutoFilesService.ClipPort);
             }finally{if(policy!=null&&Marshal.IsComObject(policy))Marshal.ReleaseComObject(policy);}
+        }
+        static void CleanStale(dynamic firewall,string name){
+            try{
+                var remove=new System.Collections.Generic.List<string>();
+                foreach(dynamic rule in firewall.Rules){
+                    try{
+                        if((string)rule.Name==name&&!String.Equals((string)rule.ApplicationName,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))
+                            remove.Add((string)rule.Name);
+                    }catch{}
+                }
+                foreach(string r in remove){try{firewall.Rules.Remove(r);}catch{}}
+            }catch{}
         }
         static bool Match(dynamic firewall,string name,int port){
             try{

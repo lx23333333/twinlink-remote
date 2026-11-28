@@ -11,7 +11,7 @@ namespace TwinLink {
     public class InstallerForm : Form {
         readonly TextBox output = new TextBox();
         readonly Label state = new Label();
-        readonly Button install = new Button();
+        readonly Button install = new KawaiiButton { Primary = true, Glyph = "✦" };
         readonly ProgressBar progress = new ProgressBar();
         bool installing;
 
@@ -28,7 +28,7 @@ namespace TwinLink {
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,26));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,50));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,56));
             Controls.Add(layout);
             layout.Controls.Add(new Label { Text="安装 Sunshine、Moonlight 和 Tailscale\n点击下方“开始安装”，过程中可能弹出管理员确认。", Dock=DockStyle.Fill },0,0);
             var links = new FlowLayoutPanel { Dock=DockStyle.Fill };
@@ -47,14 +47,15 @@ namespace TwinLink {
             install.Text="开始安装";install.AutoSize=true;install.Height=34;
             install.Click += async (s,e) => await InstallAll();
             buttons.Controls.Add(install);
-            var copy=new Button { Text="复制安装日志", AutoSize=true,Height=34 };
+            var copy=new KawaiiButton { Text="复制安装日志", AutoSize=true };
             copy.Click+=(s,e)=>{try{Clipboard.SetText(output.Text.Length==0?state.Text:output.Text);}catch(Exception ex){Append(ex.Message);}};
             buttons.Controls.Add(copy);
-            var close=new Button { Text="关闭", AutoSize=true,Height=34 };close.Click+=(s,e)=>Close();buttons.Controls.Add(close);
+            var close=new KawaiiButton { Text="关闭", AutoSize=true };close.Click+=(s,e)=>Close();buttons.Controls.Add(close);
             layout.Controls.Add(buttons,0,5);
             Append("点击“开始安装”后，安装进度与错误信息会显示在这里。");
             Append("自动安装失败时，可以点击上方官方下载链接手动安装；完成后回主窗口刷新状态。");
             FormClosing+=(s,e)=>{if(installing){e.Cancel=true;state.Text="安装正在运行，请等待当前安装流程结束后关闭。";}};
+            Theme.Apply(this);state.ForeColor=Theme.Pink;
         }
 
         void AddLink(Control parent, string name, string url) {
@@ -64,6 +65,7 @@ namespace TwinLink {
         }
         void Append(string text) {
             if(IsDisposed)return;
+            if(InvokeRequired){try{BeginInvoke((Action)(()=>Append(text)));}catch{}return;}
             output.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+Environment.NewLine);
         }
         public static string FindWinget() {
@@ -104,15 +106,15 @@ namespace TwinLink {
                 process.StartInfo=new ProcessStartInfo(file,args) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
                 process.Start();
                 Task stdout=Pump(process.StandardOutput,report),stderr=Pump(process.StandardError,report);
-                await Task.Run(()=>process.WaitForExit());
-                await Task.WhenAll(stdout,stderr);
+                await Task.Run(()=>process.WaitForExit()).ConfigureAwait(false);
+                await Task.WhenAll(stdout,stderr).ConfigureAwait(false);
                 return process.ExitCode;
             }
         }
         static async Task Pump(StreamReader reader,Action<string> report) {
             // Read blocks rather than lines so download progress without newlines is visible.
             char[] buffer=new char[2048];int length;
-            while((length=await reader.ReadAsync(buffer,0,buffer.Length))!=0) {
+            while((length=await reader.ReadAsync(buffer,0,buffer.Length).ConfigureAwait(false))!=0) {
                 string message=new string(buffer,0,length).Trim('\r','\n');
                 if(message.Length!=0)report(message);
             }

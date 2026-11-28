@@ -125,3 +125,18 @@
 - 全部既有 110 项回归测试 + 19 项新增本地检查通过（`scripts\Build.ps1 -Test` 编译并运行 `Tests.exe` 与 `--render-check` 离屏渲染）。
 - 新增覆盖：`EligiblePeers` 筛选与排序、`KeepAwake` 配置持久化、主窗口新控件与布局渲染、文件夹 `NativeFileDrop` 接受与 `PrepareTransferItems` 自动打包、`BridgePacket` `IsDirectory` 往返、防重名解压与 Zip Slip 越界拒绝、缓存统计与清理、`SessionChannel` 回环 HMAC 握手与文本/HTML/PNG 往返、`Updater.Stage` 非 PE 与同版本拒绝。
 - 尚未验证：真实双机跨网文件夹拖拽、Windows 登录自启实际触发、以及被控端长时间防休眠实测，需在实际双机环境验收。
+
+## 1.5.0–1.6.0 极简二次元卡片版与全功能升级：范围与验证结果
+
+日期：2026-11-28。改动：
+- **极简二次元卡片界面与内置教程**：新增 `src/Theme.cs`（樱花粉 × 薰衣草紫自绘横幅、果冻按钮、圆角卡片、内嵌 Q 版看板娘与图标 `assets/mascot.png` / `assets/app.ico`）、`src/SettingsForm.cs`（收纳所有低频配置与运行日志）、`src/GuideForm.cs`（内置 4 步自绘新手图文教程）。
+- **本进程透明拖拽层与任意窗口拖拽双落盘**：`src/NativeFileDrop.cs` 新增 `DropCatcherForm`（1% 透明度本进程 OLE 接收层，仅外部拖入 Moonlight 时贴合，修复跨进程对 SDL2/Qt 窗口调用 `RegisterDragDrop` 失败的问题）；被控端前台非文件夹时自动将拖入项目放入系统剪贴板并存入桌面 `TwinLink接收` 文件夹。
+- **10GB 64KB 流式分块直传（支持限速与取消）**：`src/SessionChannel.cs` 新增 `FileChunkStart` / `FileChunkData` / `FileChunkEnd` / `FileChunkAbort` 帧，支持最大 10 GB 流式传输、远控期间自动限速与中途取消。
+- **被控端二次元看板娘隐私屏与静音**：新增 `src/PrivacyShield.cs`（`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 物理防偷窥遮罩 + Core Audio `IAudioEndpointVolume` 扬声器静音与自动恢复）。
+- **远程画面顶部迷你悬浮控制胶囊**：新增 `src/FloatingBarForm.cs`（平时 88×7px 半透明细条，悬停或传文件时自动展开，支持一键开关隐私屏、静音被控、性能统计、实时查看传输进度与退出远控）。
+- **免开浏览器一键 PIN 配对**：新增 `src/SunshinePinForm.cs`，支持本机直连 `127.0.0.1:47990/api/pin` 及通过已鉴权的 TCP 48179 通道跨机远程代填 PIN。
+
+### 已验证（149 项本地检查全部通过）
+
+- `scripts\Build.ps1 -Test` 编译并运行 `Tests.exe`：全部 149 项自动化检查通过。
+- 离屏渲染截图校验：`window.png`、`settings-window.png`、`guide-window.png`、`pin-window.png`、`privacy-screen.png`、`floating-bar.png`、`session-files-window.png`、`file-transfer-window.png`、`installer-window.png` 均已生成并核对无裁切。

@@ -31,7 +31,7 @@ namespace TwinLink {
                 s.Bitrate=151;Reject(()=>Core.StreamArgs(s));s.Bitrate=50;
                 Core.Save(s);Check(Core.Load().Host==s.Host&&Core.Load().Fps==144,"Persistence");
                 File.WriteAllText(Path.Combine(Core.Home,"settings.json"),"{broken");Check(Core.Load().Fps==144,"Corrupted settings fallback");
-                Application.EnableVisualStyles();using(var form=new MainForm(true)){form.CreateControl();Check(form.Text.Contains("TwinLink"),"Form construction");Check(CombosValid(form)==2,"Quality selectors show defaults");}
+                Application.EnableVisualStyles();using(var form=new MainForm(true)){form.CreateControl();Check(form.Text.Contains("TwinLink"),"Form construction");using(var dlg=form.CreateSettingsDialog()){dlg.CreateControl();Check(CombosValid(dlg)==2,"Quality selectors show defaults");}}
                 CheckInstallerButton();
                 CheckInstallerProcess();
                 CheckFileTransfer();
@@ -88,7 +88,7 @@ namespace TwinLink {
         static void CheckOverlayDefaults(){
             var settings=new Settings{Host="100.64.1.2"};Check(!settings.Overlay&&Core.StreamArgs(settings).Contains("--no-performance-overlay"),"Statistics disabled by default");
             settings.Overlay=true;Core.Save(settings);Check(Core.Load().Overlay,"Legacy enabled statistics fixture");
-            using(var form=new MainForm(true)){Check(OverlayOff(form),"Old saved setting does not re-enable yellow statistics");}
+            using(var form=new MainForm(true)){using(var dlg=form.CreateSettingsDialog()){Check(OverlayOff(dlg),"Old saved setting does not re-enable yellow statistics");}}
         }
         static bool OverlayOff(Control root){foreach(Control control in root.Controls){var box=control as CheckBox;if(box!=null&&box.Text=="显示性能数据")return !box.Checked;if(OverlayOff(control))return true;}return false;}
         static void CheckSessionPackets(){
@@ -188,20 +188,22 @@ namespace TwinLink {
             }
         }
         static void CheckInstallerButton() {
-            using(var form=new MainForm(true)) {
-                form.StartPosition=FormStartPosition.Manual;form.Location=new Point(-20000,-20000);
-                form.Show();Application.DoEvents();
-                var button=FindButton(form,"安装三个必要组件");
-                Check(button!=null,"Install button exists");
+            using(var form=new MainForm(true))
+            using(var dlg=form.CreateSettingsDialog()) {
+                dlg.StartPosition=FormStartPosition.Manual;dlg.Location=new Point(-20000,-20000);
+                dlg.Show();Application.DoEvents();
+                using(var sbmp=new Bitmap(dlg.Width,dlg.Height)){dlg.DrawToBitmap(sbmp,new Rectangle(0,0,sbmp.Width,sbmp.Height));sbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"settings-window.png"));}
+                var button=FindButton(dlg,"安装三个必要组件");
+                Check(button!=null,"Install button exists in settings");
                 bool opened=false,owned=false,visible=false;Exception error=null;
                 using(var timer=new Timer{Interval=150}) {
                     timer.Tick+=(sender,args)=>{
                         timer.Stop();
                         try {
-                            foreach(Form dialog in form.OwnedForms) {
+                            foreach(Form dialog in dlg.OwnedForms) {
                                 var installer=dialog as InstallerForm;
                                 if(installer==null)continue;
-                                opened=true;owned=installer.Owner==form;visible=installer.Visible;
+                                opened=true;owned=installer.Owner==dlg;visible=installer.Visible;
                                 installer.Location=new Point(-20000,-20000);
                                 using(var image=new Bitmap(installer.Width,installer.Height)) {
                                     installer.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));
@@ -209,15 +211,15 @@ namespace TwinLink {
                                 }
                                 installer.Close();
                             }
-                        } catch(Exception ex){error=ex;} finally {if(!opened)form.Close();}
+                        } catch(Exception ex){error=ex;} finally {if(!opened)dlg.Close();}
                     };
                     timer.Start();
                     button.PerformClick();
                     if(error!=null)throw error;
                 }
                 Check(opened,"Click opens native installer, without PowerShell/script");
-                Check(owned&&visible,"Installer is visible and owned by main window");
-                form.Close();
+                Check(owned&&visible,"Installer is visible and owned by settings window");
+                dlg.Close();
             }
         }
         static Button FindButton(Control root,string text) {
@@ -249,9 +251,26 @@ namespace TwinLink {
             Check(eligible.Length==2&&eligible[0].Host=="online-pc"&&eligible[0].Online&&eligible[1].Host=="offline-pc"&&!eligible[1].Online,"EligiblePeers filters personal peers and sorts online first");
             var s = new Settings{Host="100.64.1.2",KeepAwake=true};Core.Save(s);Check(Core.Load().KeepAwake,"KeepAwake setting persists");
             using(var form=new MainForm(true)){
-                Check(FindButton(form,"选择设备")!=null,"Device picker button exists");
-                Check(FindButton(form,"中继 60/10M")!=null,"Quality preset button exists");
+                Check(FindButton(form,"设置与工具")!=null,"Settings entry exists");
+                Check(FindButton(form,"新手教程")!=null,"Beginner guide entry exists");
+                Check(FindButton(form,"手动输入 IP")!=null,"Manual IP toggle exists");
+                Check(FindButton(form,"连接") is KawaiiButton&&((KawaiiButton)FindButton(form,"连接")).Primary,"Kawaii primary button used for connect");
+                using(var dlg=form.CreateSettingsDialog()){
+                    Check(FindButton(dlg,"中继 60/10M")!=null,"Quality preset button exists in settings");
+                }
+                using(var guide=form.CreateGuideDialog()){
+                    guide.StartPosition=FormStartPosition.Manual;guide.Location=new Point(-20000,-20000);
+                    guide.Show();Application.DoEvents();
+                    Check(guide.CurrentStep==0,"Guide starts at step 1");
+                    using(var gbmp=new Bitmap(guide.Width,guide.Height)){guide.DrawToBitmap(gbmp,new Rectangle(0,0,gbmp.Width,gbmp.Height));gbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"guide-window.png"));}
+                    guide.ShowStep(2);Application.DoEvents();
+                    Check(guide.CurrentStep==2,"Guide switches to step 3");
+                    guide.Close();
+                }
             }
+            Check(Theme.Mascot!=null&&Theme.Mascot.Width>=128,"Mascot image embedded as resource");
+            Check(Theme.AppIcon!=null&&Theme.AppIcon!=SystemIcons.Application,"Kawaii app icon embedded as resource");
+            using(var b=new KawaiiButton{Text="测试",Glyph="♡",AutoSize=true}){var plain=new KawaiiButton{Text="测试"};Check(b.GetPreferredSize(Size.Empty).Width>plain.GetPreferredSize(Size.Empty).Width,"Glyph widens kawaii button");plain.Dispose();}
         }
         static void CheckFolderTransferAndCache() {
             string root = Path.Combine(Core.Home,"folder-tests-"+Guid.NewGuid().ToString("N"));
@@ -311,9 +330,17 @@ namespace TwinLink {
         static void CheckSessionChannelAndUpdater() {
             byte[] key = BridgePacket.Key(BridgePacket.NewKey());
             var receivedClip = new System.Threading.Tasks.TaskCompletionSource<ClipContent>();
+            var receivedFile = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
+            var receivedStreamPath = new System.Threading.Tasks.TaskCompletionSource<string>();
+            var receivedPrivacy = new System.Threading.Tasks.TaskCompletionSource<string>();
+            long lastProgressBytes = 0;
             using(var host = new ClipHost("127.0.0.1",0,key)) {
                 host.Connected += ch => {
                     ch.Received += c => receivedClip.TrySetResult(c);
+                    ch.FileReceived += f => receivedFile.TrySetResult(f);
+                    ch.FileProgress += (done,total) => { lastProgressBytes = done; };
+                    ch.FileStreamReceived += path => receivedStreamPath.TrySetResult(path);
+                    ch.PrivacyReceived += (sh,mu) => receivedPrivacy.TrySetResult((sh?"1":"0")+(mu?"1":"0"));
                 };
                 using(var client = SessionChannel.Open("127.0.0.1","127.0.0.1",host.Port,key,4000)) {
                     var payload = new ClipContent{Text="你好 TwinLink 1.4",Html=System.Text.Encoding.UTF8.GetBytes("<b>ok</b>"),Png=new byte[]{137,80,78,71}};
@@ -322,10 +349,79 @@ namespace TwinLink {
                     Check(done==receivedClip.Task,"SessionChannel delivers clipboard frame over loopback");
                     var got = receivedClip.Task.GetAwaiter().GetResult();
                     Check(got.Text==payload.Text&&got.Html.Length==payload.Html.Length&&got.Png.Length==4,"Clipboard text/html/png survives roundtrip");
+                    client.SendFilePacket(new byte[]{1,2,3,4,5});
+                    var fileDone = System.Threading.Tasks.Task.WhenAny(receivedFile.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(fileDone==receivedFile.Task&&receivedFile.Task.GetAwaiter().GetResult().Length==5,"SessionChannel delivers direct file packet over TCP 48180");
+
+                    // 64KB chunked stream test (150 KB across 3 chunks)
+                    string streamSrc = Path.Combine(Core.Home,"stream-src.bin");
+                    byte[] bigData = new byte[150*1024];
+                    for(int i=0;i<bigData.Length;i++)bigData[i]=(byte)(i%251);
+                    File.WriteAllBytes(streamSrc,bigData);
+                    long senderReported = 0;
+                    client.SendFileStream(streamSrc,(sDone,sTotal)=>{senderReported=sDone;});
+                    var streamDone = System.Threading.Tasks.Task.WhenAny(receivedStreamPath.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(streamDone==receivedStreamPath.Task,"SessionChannel streams multi-chunk file");
+                    string landedPath = receivedStreamPath.Task.GetAwaiter().GetResult();
+                    byte[] landedBytes = File.ReadAllBytes(landedPath);
+                    HostHelpers.TryDeleteFile(landedPath);HostHelpers.TryDeleteFile(streamSrc);
+                    Check(landedBytes.Length==bigData.Length&&landedBytes[12345]==bigData[12345]&&senderReported==bigData.Length&&lastProgressBytes==bigData.Length,"Chunked file stream preserves bytes and reports progress");
+
+                    // Privacy command test
+                    client.SendPrivacy(true,false);
+                    var privDone = System.Threading.Tasks.Task.WhenAny(receivedPrivacy.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(privDone==receivedPrivacy.Task&&receivedPrivacy.Task.GetAwaiter().GetResult()=="10","SessionChannel delivers privacy shield/mute command");
                 }
                 bool wrongKeyFailed = false;
                 try { using(var bad = SessionChannel.Open("127.0.0.1","127.0.0.1",host.Port,new byte[32],2000)){} } catch { wrongKeyFailed = true; }
                 Check(wrongKeyFailed,"SessionChannel rejects mismatched HMAC key");
+            }
+            // PrivacyScreenForm and FloatingBarForm visual & state verification
+            using(var pScreen = new PrivacyScreenForm()){
+                pScreen.Bounds = new Rectangle(-20000,-20000,800,500);
+                pScreen.Show();Application.DoEvents();
+                using(var pbmp = new Bitmap(pScreen.Width,pScreen.Height)){
+                    pScreen.DrawToBitmap(pbmp,new Rectangle(0,0,pScreen.Width,pScreen.Height));
+                    pbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"privacy-screen.png"));
+                }
+                pScreen.Close();
+            }
+            using(var fBar = new FloatingBarForm()){
+                fBar.Location = new Point(-20000,-20000);
+                Check(!fBar.IsExpanded,"Floating bar starts collapsed");
+                fBar.SetTransferProgress("正在发送 48%（32.0 MB/s）");
+                Check(fBar.IsExpanded,"Floating bar auto-expands on file transfer progress");
+                fBar.Show();Application.DoEvents();
+                using(var fbmp = new Bitmap(fBar.Width,fBar.Height)){
+                    fBar.DrawToBitmap(fbmp,new Rectangle(0,0,fBar.Width,fBar.Height));
+                    fbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"floating-bar.png"));
+                }
+                fBar.ResetState();
+                Check(!fBar.IsExpanded,"Floating bar resets cleanly");
+                fBar.Close();
+            }
+            // Browserless Sunshine PIN validation, JSON payload, remote pair-pin protocol, and dialog rendering
+            Check(SunshinePairing.ValidatePin(" 0625 ")=="0625","Valid 4-digit PIN accepted");
+            Reject(()=>SunshinePairing.ValidatePin("625"));
+            Reject(()=>SunshinePairing.ValidatePin("12a4"));
+            Check(SunshinePairing.BuildPinJson("0625","MyPC").Contains("\"pin\":\"0625\""),"Sunshine PIN JSON payload formatted");
+            using(var pinListener = new AutoFileListener("127.0.0.1",0,(source,req)=>{
+                if(req.Action=="pair-pin"&&req.Pin=="0625"&&req.SunshineUser=="admin")
+                    return System.Threading.Tasks.Task.FromResult(new FileControl{Accepted=true,Error="ok-paired"});
+                return System.Threading.Tasks.Task.FromResult(new FileControl{Accepted=false,Error="bad-pin"});
+            })){
+                string res = AutoFileConnection.SubmitRemotePin("127.0.0.1","127.0.0.1",pinListener.Port,"0625","admin","secret").GetAwaiter().GetResult();
+                Check(res=="ok-paired","Remote PIN pairing succeeds over TCP 48179 control channel");
+            }
+            using(var pinDlg = new SunshinePinForm("100.64.1.2",(p,pin,u,pw)=>System.Threading.Tasks.Task.FromResult("ok"))){
+                pinDlg.StartPosition = FormStartPosition.Manual;
+                pinDlg.Location = new Point(-20000,-20000);
+                pinDlg.Show();Application.DoEvents();
+                using(var pbmp = new Bitmap(pinDlg.Width,pinDlg.Height)){
+                    pinDlg.DrawToBitmap(pbmp,new Rectangle(0,0,pinDlg.Width,pinDlg.Height));
+                    pbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"pin-window.png"));
+                }
+                pinDlg.Close();
             }
             Fails(()=>Updater.Stage(new byte[32*1024]),"Updater rejects non-PE payload");
             Fails(()=>Updater.Stage(File.ReadAllBytes(Application.ExecutablePath)),"Updater rejects equal version");

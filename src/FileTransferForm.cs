@@ -12,7 +12,7 @@ namespace TwinLink {
         readonly ListBox files=new ListBox();
         readonly Label state=new Label();
         readonly ProgressBar progress=new ProgressBar();
-        readonly Button send=new Button(),cancel=new Button();
+        readonly Button send=new KawaiiButton{Primary=true,Glyph="♡"},cancel=new KawaiiButton();
         readonly FlowLayoutPanel edit=new FlowLayoutPanel();
         CancellationTokenSource cancellation;
         bool active;
@@ -21,7 +21,7 @@ namespace TwinLink {
             ClientSize=new Size(850,700);MinimumSize=new Size(790,640);StartPosition=FormStartPosition.CenterParent;BackColor=Color.FromArgb(243,246,251);
             var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(20),ColumnCount=1,RowCount=9};Controls.Add(layout);
             foreach(int height in new[]{65,42,44})layout.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent,55));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,46));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,25));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,30));layout.RowStyles.Add(new RowStyle(SizeType.Percent,45));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,46));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,55));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,52));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,25));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,30));layout.RowStyles.Add(new RowStyle(SizeType.Percent,45));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,52));
             layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="两台电脑登录同一 Tailscale 账户并保持在线，即可互相发送文件。\n收到的文件由 Tailscale 自动保存到接收电脑的“下载”文件夹。无需先连接远程桌面。"},0,0);
             var row=new FlowLayoutPanel{Dock=DockStyle.Fill};row.Controls.Add(new Label{Text="接收电脑 IP / 设备名",AutoSize=true,Padding=new Padding(0,5,0,0)});
             target.Width=340;target.Text=host??"";row.Controls.Add(target);row.Controls.Add(AsyncButton("查看可接收设备",async()=>await Targets()));layout.Controls.Add(row,0,1);
@@ -38,8 +38,9 @@ namespace TwinLink {
             Append("首次使用请在 Tailscale 管理页面启用 Send Files；此功能适用于同一账户的个人设备，不支持标记设备或其他用户的设备。");
             Append("支持文件和文件夹（文件夹发送前会自动打包为 ZIP）。传输与远程画面共用带宽，大文件可能影响远控流畅度。");
             FormClosing+=(s,e)=>{if(active){e.Cancel=true;if(cancellation!=null)cancellation.Cancel();state.Text="正在取消，传输停止后可关闭窗口。";}};
+            Theme.Apply(this);state.ForeColor=Theme.Pink;
         }
-        Button MakeButton(string text,Action action){var b=new Button{Text=text,AutoSize=true,Height=32,Margin=new Padding(0,0,8,0)};b.Click+=(s,e)=>{try{action();}catch(Exception ex){Append(ex.Message);}};return b;}
+        Button MakeButton(string text,Action action){var b=new KawaiiButton{Text=text,AutoSize=true,Margin=new Padding(0,0,8,0)};b.Click+=(s,e)=>{try{action();}catch(Exception ex){Append(ex.Message);}};return b;}
         Button AsyncButton(string text,Func<Task> action){return MakeButton(text,(Action)(async()=>{try{await action();}catch(Exception ex){Append(ex.Message);}}));}
         void Append(string message){if(!IsDisposed)log.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+message+Environment.NewLine);}
         void Add(){using(var dialog=new OpenFileDialog{Multiselect=true,Title="选择要发送的文件"}){if(dialog.ShowDialog(this)==DialogResult.OK)AddPaths(dialog.FileNames);}}

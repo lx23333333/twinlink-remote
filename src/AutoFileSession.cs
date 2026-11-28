@@ -49,7 +49,7 @@ namespace TwinLink {
     }
     public class FileControl {
         public int Version=1;
-        public string Action,Session,Nonce,Key,Error,Build;
+        public string Action,Session,Nonce,Key,Error,Build,Pin,SunshineUser,SunshinePass;
         public bool Accepted,Live;
     }
     public static class FileControlWire {
@@ -77,6 +77,18 @@ namespace TwinLink {
             }catch{client.Close();throw;}
         }
         static async Task<bool> Connect(Task operation){await operation.ConfigureAwait(false);return true;}
+        public static async Task<string> SubmitRemotePin(string self,string peer,int port,string pin,string user,string pass){
+            SunshinePairing.ValidatePin(pin);
+            var client=new TcpClient(AddressFamily.InterNetwork);client.NoDelay=true;client.Client.Bind(new IPEndPoint(IPAddress.Parse(self),0));
+            try{
+                var connecting=client.ConnectAsync(peer,port);await FileControlWire.Deadline(Connect(connecting),client,5000).ConfigureAwait(false);
+                var request=new FileControl{Action="pair-pin",Session=Guid.NewGuid().ToString("N"),Nonce=Guid.NewGuid().ToString("N"),Pin=pin,SunshineUser=user,SunshinePass=pass};
+                await FileControlWire.Write(client.GetStream(),request).ConfigureAwait(false);
+                var reply=await FileControlWire.Deadline(FileControlWire.Read(client.GetStream()),client,10000).ConfigureAwait(false);
+                if(!reply.Accepted)throw new InvalidOperationException(reply.Error??"对方未能完成 PIN 配对。");
+                return String.IsNullOrEmpty(reply.Error)?"远程一键 PIN 配对成功！现在可以直接点击「▶ 连接」进入远程桌面啦 ♡":reply.Error;
+            }finally{client.Close();}
+        }
         public async Task Pulse(bool live){await gate.WaitAsync().ConfigureAwait(false);try{var request=new FileControl{Action="pulse",Session=Initial.Session,Nonce=Guid.NewGuid().ToString("N"),Live=live};await FileControlWire.Write(client.GetStream(),request).ConfigureAwait(false);var reply=await FileControlWire.Deadline(FileControlWire.Read(client.GetStream()),client,8000).ConfigureAwait(false);if(!reply.Accepted||reply.Session!=request.Session||reply.Nonce!=request.Nonce)throw new IOException("对方文件会话已结束。");}finally{gate.Release();}}
         public void Dispose(){client.Close();}
     }
@@ -92,8 +104,9 @@ namespace TwinLink {
             FileControl current=null;string source=((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();bool accepted=false;
             try {
                 current=await FileControlWire.Deadline(FileControlWire.Read(client.GetStream()),client,10000).ConfigureAwait(false);
-                Guid id,nonce;if(current.Action!="begin"||!Guid.TryParseExact(current.Session,"N",out id)||!Guid.TryParseExact(current.Nonce,"N",out nonce))throw new InvalidDataException("无效文件会话请求。");
-                var reply=await handle(source,current).ConfigureAwait(false);reply.Nonce=current.Nonce;reply.Session=current.Session;accepted=reply.Accepted;
+                Guid id,nonce;
+                if((current.Action!="begin"&&current.Action!="pair-pin")||!Guid.TryParseExact(current.Session,"N",out id)||!Guid.TryParseExact(current.Nonce,"N",out nonce))throw new InvalidDataException("无效文件会话请求。");
+                var reply=await handle(source,current).ConfigureAwait(false);reply.Nonce=current.Nonce;reply.Session=current.Session;accepted=reply.Accepted&&current.Action=="begin";
                 await FileControlWire.Write(client.GetStream(),reply).ConfigureAwait(false);if(!accepted)return;
                 while(!disposed){var pulse=await FileControlWire.Deadline(FileControlWire.Read(client.GetStream()),client,15000).ConfigureAwait(false);if(pulse.Action!="pulse"||pulse.Session!=current.Session)break;var answer=await handle(source,pulse).ConfigureAwait(false);answer.Nonce=pulse.Nonce;answer.Session=current.Session;await FileControlWire.Write(client.GetStream(),answer).ConfigureAwait(false);if(!answer.Accepted)break;}
             }catch{}finally{client.Close();lock(clients)clients.Remove(client);}
@@ -115,9 +128,18 @@ namespace TwinLink {
         public static async Task<AutoNetwork> Network(){string exe=Core.Find("Tailscale",null);if(exe==null)throw new FileNotFoundException("请先安装并登录 Tailscale。");return AutoNetwork.Parse(await SystemTools.Run(exe,"status --json",8000).ConfigureAwait(false));}
         public async Task Ready(){await readyGate.WaitAsync().ConfigureAwait(false);try{var network=await Network().ConfigureAwait(false);if(disposed)return;if(listener!=null&&bound==network.Self)return;if(listener!=null)listener.Dispose();listener=new AutoFileListener(network.Self,ControlPort,Handle);bound=network.Self;}finally{readyGate.Release();}}
         async Task<FileControl> Handle(string source,FileControl request){
-            try{if(disposed)return new FileControl{Accepted=false,Error="TwinLink 已退出。"};if(request.Action=="begin"){var network=await Network().ConfigureAwait(false);network.Resolve(source);}
+            try{if(disposed)return new FileControl{Accepted=false,Error="TwinLink 已退出。"};
+                if(request.Action=="begin"||request.Action=="pair-pin"){var network=await Network().ConfigureAwait(false);network.Resolve(source);}
+                if(request.Action=="pair-pin"){
+                    string msg=await SunshinePairing.SubmitLocalPin(request.Pin,request.SunshineUser,request.SunshinePass).ConfigureAwait(false);
+                    return new FileControl{Accepted=true,Error=msg};
+                }
                 var completion=new TaskCompletionSource<FileControl>();ui.Post(async _=>{try{completion.TrySetResult(await onControl(source,request));}catch(Exception ex){completion.TrySetResult(new FileControl{Accepted=false,Error=ex.Message});}},null);return await completion.Task.ConfigureAwait(false);
             }catch(Exception ex){return new FileControl{Accepted=false,Error=ex.Message};}
+        }
+        public async Task<string> PairRemotePin(string host,string pin,string user,string pass){
+            await Ready().ConfigureAwait(false);var network=await Network().ConfigureAwait(false);var peer=network.Resolve(host);
+            return await AutoFileConnection.SubmitRemotePin(network.Self,peer.IP,ControlPort,pin,user,pass).ConfigureAwait(false);
         }
         public async Task<AutoFileConnection> Connect(string host){await Ready().ConfigureAwait(false);var network=await Network().ConfigureAwait(false);var peer=network.Resolve(host);return await AutoFileConnection.Open(network.Self,peer.IP,ControlPort).ConfigureAwait(false);}
         public void Dispose(){disposed=true;if(listener!=null)listener.Dispose();}

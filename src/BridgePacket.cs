@@ -19,7 +19,7 @@ namespace TwinLink {
         public BridgeFile[] Files=new BridgeFile[0];
     }
     public static class BridgePacket {
-        public const long MaxBytes=2L*1024*1024*1024;
+        public const long MaxBytes=10L*1024*1024*1024;
         public static string NewKey(){var data=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(data);return Convert.ToBase64String(data);}
         public static byte[] Key(string value){byte[] key;try{key=Convert.FromBase64String(value.Trim());}catch{throw new ArgumentException("配对口令格式不正确，请使用生成的完整口令。");}if(key.Length!=32)throw new ArgumentException("请使用完整的 32 字节配对口令。");return key;}
         public static string Hash(Stream stream){using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(stream));}
