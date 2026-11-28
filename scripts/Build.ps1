@@ -8,7 +8,7 @@ $parseErrors = $null
 if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
-$outDir = Join-Path $projectRoot 'dist\TwinLink-1.6.1'
+$outDir = Join-Path $projectRoot 'dist\TwinLink-1.6.2'
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $assets = Join-Path $projectRoot 'assets'
 $resArgs = @(

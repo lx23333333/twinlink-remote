@@ -146,5 +146,22 @@ namespace TwinLink {
                    message.IndexOf("已有远程文件会话", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    message.IndexOf("万花筒", StringComparison.OrdinalIgnoreCase) >= 0;
         }
+
+        // 启动单实例接管：若托盘里仍有旧版或其他 TwinLink 进程占用 48179 端口，启动新版时自动结束旧进程并接管，彻底避免双开冲突。
+        public static int ReplaceOtherTwinLinkInstances() {
+            int closed = 0;
+            int selfId = System.Diagnostics.Process.GetCurrentProcess().Id;
+            foreach (var p in System.Diagnostics.Process.GetProcessesByName("TwinLink")) {
+                using (p) {
+                    if (p.Id == selfId) continue;
+                    try {
+                        p.Kill();
+                        p.WaitForExit(1500);
+                        closed++;
+                    } catch { }
+                }
+            }
+            return closed;
+        }
     }
 }

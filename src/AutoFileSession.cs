@@ -138,10 +138,15 @@ namespace TwinLink {
             }catch(Exception ex){return new FileControl{Accepted=false,Error=ex.Message};}
         }
         public async Task<string> PairRemotePin(string host,string pin,string user,string pass){
-            await Ready().ConfigureAwait(false);var network=await Network().ConfigureAwait(false);var peer=network.Resolve(host);
+            try{await Ready().ConfigureAwait(false);}catch{}
+            var network=await Network().ConfigureAwait(false);var peer=network.Resolve(host);
             return await AutoFileConnection.SubmitRemotePin(network.Self,peer.IP,ControlPort,pin,user,pass).ConfigureAwait(false);
         }
-        public async Task<AutoFileConnection> Connect(string host){await Ready().ConfigureAwait(false);var network=await Network().ConfigureAwait(false);var peer=network.Resolve(host);return await AutoFileConnection.Open(network.Self,peer.IP,ControlPort).ConfigureAwait(false);}
+        public async Task<AutoFileConnection> Connect(string host){
+            try{await Ready().ConfigureAwait(false);}catch{}
+            var network=await Network().ConfigureAwait(false);var peer=network.Resolve(host);
+            return await AutoFileConnection.Open(network.Self,peer.IP,ControlPort).ConfigureAwait(false);
+        }
         public void Dispose(){disposed=true;if(listener!=null)listener.Dispose();}
     }
 }

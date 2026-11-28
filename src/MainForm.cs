@@ -27,7 +27,7 @@ namespace TwinLink {
         SettingsForm settingsForm;
         AutoFilesService automaticFiles;
         AutoFileConnection fileConnection;
-        string fileSession, filePeer, readyError, localIp;
+        string fileSession, filePeer, readyError, localIp, lastConnectFileError;
         bool fileController, preparingFiles, monitoringFiles, sawStream, previousLive, shuttingDown;
         bool permissionAttempted, allowExit;
         bool hasComponents, hasSunshinePort;
@@ -451,7 +451,10 @@ namespace TwinLink {
         }
         void PushUpdate() {
             if (sessionFiles == null || sessionFiles.IsDisposed || !sessionFiles.IsEnabled) {
-                if (BridgeDesktop.HasStreamWindow()) throw new InvalidOperationException("远程画面已经连上啦，但文件 / 更新通道没有建立（对方 TCP 48179 未响应）。\n\n请在对方电脑确认：\n1. 正在运行 TwinLink 1.3.3 或更新版本（1.3.2 及更早版本需先用「文件互传」手动发送新版）；\n2. Windows 防火墙已允许该 TwinLink.exe。\n\n确认后退出远程画面（Ctrl+Alt+Shift+Q）重新连接即可推送。");
+                if (BridgeDesktop.HasStreamWindow()) {
+                    string reason = String.IsNullOrEmpty(lastConnectFileError) ? "对方 TCP 48179 未响应" : lastConnectFileError;
+                    throw new InvalidOperationException("远程画面已经连上啦，但文件 / 更新通道没有建立（原因：" + reason + "）。\n\n请检查：\n1. 两台电脑均只运行一个新版 TwinLink（避免托盘残留旧版占用 48179 端口）；\n2. 对方 Windows 防火墙已允许该 TwinLink.exe。\n\n确认后退出远程画面（Ctrl+Alt+Shift+Q）重新连接即可推送。");
+                }
                 throw new InvalidOperationException("请先连接远程桌面。更新包只随当前会话推送，没有会话时不会向任何设备发送程序。");
             }
             sessionFiles.PushBuild();
@@ -512,6 +515,7 @@ namespace TwinLink {
                 EndFiles();
                 if (automaticFiles == null) automaticFiles = new AutoFilesService(System.Threading.SynchronizationContext.Current, OnFileControl);
                 try {
+                    lastConnectFileError = null;
                     fileConnection = await automaticFiles.Connect(settings.Host);
                     fileSession = fileConnection.Initial.Session;
                     filePeer = fileConnection.Peer;
@@ -526,6 +530,7 @@ namespace TwinLink {
                     ShowUpdateBannerIfNeeded(fileConnection.Initial.Build);
                 } catch (Exception ex) {
                     EndFiles();
+                    lastConnectFileError = ex.Message;
                     if (HostHelpers.IsKaleidoscopeBlock(ex.Message)) {
                         string cleanMsg = ex.Message.Replace("KALEIDOSCOPE_BLOCK:", "").Trim();
                         status.Text = "已拦截双向互连（防万花筒死锁）";
@@ -731,6 +736,7 @@ namespace TwinLink {
             Application.SetCompatibleTextRenderingDefault(false);
             bool preview = args.Length == 2 && args[0] == "--render-check";
             bool minimized = args.Length == 1 && args[0] == "--minimized";
+            if (!preview) HostHelpers.ReplaceOtherTwinLinkInstances();
             try {
                 using (var form = new MainForm(preview, minimized)) {
                     if (preview) {
