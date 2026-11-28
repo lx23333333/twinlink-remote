@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Microsoft.Win32;
@@ -104,6 +106,45 @@ namespace TwinLink {
         public static void TryDeleteFile(string path) {
             if (String.IsNullOrEmpty(path)) return;
             try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+
+        // 检测本机当前是否正作为【被控端】被另一台电脑远程控制（检查 Sunshine RTSP 48010 及 TwinLink 48179/48180 的入站已建立连接）。
+        public static string IncomingRemotePeer() {
+            try {
+                var conns = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections();
+                foreach (var c in conns) {
+                    if (c.State != TcpState.Established) continue;
+                    if (IPAddress.IsLoopback(c.RemoteEndPoint.Address)) continue;
+                    if (c.LocalEndPoint.Address.Equals(c.RemoteEndPoint.Address)) continue;
+                    int lp = c.LocalEndPoint.Port;
+                    if (lp == 48010 || lp == AutoFilesService.ControlPort || lp == AutoFilesService.ClipPort)
+                        return c.RemoteEndPoint.Address.ToString();
+                }
+            } catch { }
+            return null;
+        }
+
+        // 检测本机当前是否正作为【控制端】远程控制另一台电脑（出站连接对方 48010 / 48179 / 48180）。
+        public static string OutgoingRemotePeer() {
+            try {
+                var conns = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections();
+                foreach (var c in conns) {
+                    if (c.State != TcpState.Established) continue;
+                    if (IPAddress.IsLoopback(c.RemoteEndPoint.Address)) continue;
+                    if (c.LocalEndPoint.Address.Equals(c.RemoteEndPoint.Address)) continue;
+                    int rp = c.RemoteEndPoint.Port;
+                    if (rp == 48010 || rp == AutoFilesService.ControlPort || rp == AutoFilesService.ClipPort)
+                        return c.RemoteEndPoint.Address.ToString();
+                }
+            } catch { }
+            return null;
+        }
+
+        public static bool IsKaleidoscopeBlock(string message) {
+            if (String.IsNullOrEmpty(message)) return false;
+            return message.IndexOf("KALEIDOSCOPE_BLOCK", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   message.IndexOf("已有远程文件会话", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   message.IndexOf("万花筒", StringComparison.OrdinalIgnoreCase) >= 0;
         }
     }
 }

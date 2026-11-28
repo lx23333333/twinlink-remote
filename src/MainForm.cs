@@ -494,8 +494,13 @@ namespace TwinLink {
         }
         async Task ConnectTo(string targetHost) {
             if (BridgeDesktop.HasStreamWindow()) throw new InvalidOperationException("请先退出当前远程画面（Ctrl+Alt+Shift+Q），再发起新的连接。");
-            if (fileSession != null && !fileController) {
-                if (MessageBox.Show(this, "检测到本机当前正被对方（" + (filePeer ?? "未知设备") + "）远程控制。\n同时反连对方容易形成递归桌面并中断当前文件会话，确定要继续连接吗？", "TwinLink 防递归提示", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            string activeController = (!fileController && fileSession != null) ? (filePeer ?? "对方电脑") : HostHelpers.IncomingRemotePeer();
+            if (!String.IsNullOrEmpty(activeController)) {
+                throw new InvalidOperationException(
+                    "已拦截双向同时连接（防万花筒死锁）♡\n\n" +
+                    "检测到本机当前正在被对方（" + activeController + "）远程控制中！\n" +
+                    "若此时反连对方，两端会互相采集画面形成无限万花筒，且鼠标键盘会互相死锁无法操作。\n\n" +
+                    "请先在控制端按 Ctrl + Alt + Shift + Q（或点顶部悬浮条「退出远控」）断开当前连接，再反过来连接。");
             }
             settings.Host = Core.ValidateHost(targetHost);
             manualHost.Text = settings.Host;
@@ -521,8 +526,19 @@ namespace TwinLink {
                     ShowUpdateBannerIfNeeded(fileConnection.Initial.Build);
                 } catch (Exception ex) {
                     EndFiles();
+                    if (HostHelpers.IsKaleidoscopeBlock(ex.Message)) {
+                        string cleanMsg = ex.Message.Replace("KALEIDOSCOPE_BLOCK:", "").Trim();
+                        status.Text = "已拦截双向互连（防万花筒死锁）";
+                        throw new InvalidOperationException(cleanMsg);
+                    }
                     status.Text = "远程画面可继续连接；文件通道未就绪（详见设置→日志）";
                     Log("文件功能未就绪：" + ex.Message);
+                }
+                // 启动 Moonlight 前最后一次复核本机是否刚被对方连入（防双端同时点击竞态）
+                string raceController = (!fileController && fileSession != null) ? (filePeer ?? "对方电脑") : HostHelpers.IncomingRemotePeer();
+                if (!String.IsNullOrEmpty(raceController)) {
+                    EndFiles();
+                    throw new InvalidOperationException("检测到对方（" + raceController + "）刚刚连入本机，已自动取消本次反向连接以防止万花筒死锁。");
                 }
                 try { SystemTools.Launch(executable, args); } catch { EndFiles(); throw; }
                 Log("已请求连接 " + settings.Host + "：1080p / " + settings.Fps + " FPS / " + settings.Bitrate + " Mbps。");
@@ -572,7 +588,13 @@ namespace TwinLink {
         async Task<FileControl> OnFileControl(string source, FileControl request) {
             if (shuttingDown) return new FileControl { Error = "TwinLink 正在退出。" };
             if (request.Action == "begin") {
-                if (preparingFiles || fileSession != null) return new FileControl { Error = "此电脑已有远程文件会话，请结束原会话后重连。" };
+                if (preparingFiles || fileController || BridgeDesktop.HasStreamWindow() || HostHelpers.OutgoingRemotePeer() != null) {
+                    return new FileControl {
+                        Accepted = false,
+                        Error = "KALEIDOSCOPE_BLOCK:已拦截双向同时连接（防万花筒死锁）♡\n\n对方电脑当前正在远程控制中！为防止两端互相捕获画面形成万花筒及键鼠失控，已拒绝反向连接。\n请先在控制端按 Ctrl + Alt + Shift + Q 退出当前远控。"
+                    };
+                }
+                if (fileSession != null) return new FileControl { Error = "KALEIDOSCOPE_BLOCK:此电脑已有远程文件会话，请结束原会话后重连。" };
                 string key = BridgePacket.NewKey();
                 fileSession = request.Session;
                 filePeer = source;
@@ -606,6 +628,16 @@ namespace TwinLink {
             if (monitoringFiles || preparingFiles || shuttingDown) return;
             monitoringFiles = true;
             try {
+                // 实时防万花筒看门狗：如果本机当前正作为【被控端】被远控，却同时打开了本地 Moonlight 画面（例如直接从桌面启动了 Moonlight），1 秒内自动熔断关闭本地 Moonlight 自救！
+                bool beingControlled = (fileSession != null && !fileController) || (!fileController && HostHelpers.IncomingRemotePeer() != null);
+                if (beingControlled && BridgeDesktop.HasStreamWindow()) {
+                    BridgeDesktop.TerminateMoonlightProcesses();
+                    string warn = "已自动熔断双向互连 ♡：检测到本机正被远控时启动了反向画面，已自动关闭本地 Moonlight 防止万花筒死锁。";
+                    status.Text = warn;
+                    Log(warn);
+                    if (tray.Visible) tray.ShowBalloonTip(5000, "TwinLink 防万花筒自动熔断", warn, ToolTipIcon.Warning);
+                    return;
+                }
                 if (fileConnection != null && fileController) {
                     bool live = BridgeDesktop.HasStreamWindow();
                     if (live) sawStream = true;

@@ -67,8 +67,13 @@ namespace TwinLink {
             keybd_event(vkCtrl,0,keyUp,UIntPtr.Zero);
         }
         public static void CloseMoonlightStream(){
-            IntPtr hwnd=StreamWindow();if(hwnd==IntPtr.Zero)return;
-            PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero); // WM_CLOSE
+            IntPtr hwnd=StreamWindow();if(hwnd!=IntPtr.Zero)PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero); // WM_CLOSE
+        }
+        public static void TerminateMoonlightProcesses(){
+            CloseMoonlightStream();
+            foreach(var p in Process.GetProcessesByName("Moonlight")){
+                using(p){try{if(!p.WaitForExit(350))p.Kill();}catch{}}
+            }
         }
         public static string CurrentFolder(){
             IntPtr foreground=GetForegroundWindow();var name=new StringBuilder(256);GetClassName(foreground,name,name.Capacity);

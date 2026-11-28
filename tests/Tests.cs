@@ -12,7 +12,7 @@ namespace TwinLink {
         static void Check(bool ok, string message) { count++; if(!ok)throw new Exception(message); }
         static void Reject(Action action) { bool failed=false;try{action();}catch(ArgumentException){failed=true;}Check(failed,"Invalid input accepted"); }
         [STAThread] public static int Main(string[] args) {
-            if(args.Length==2&&args[0]=="--foreign-drop-window"){Application.EnableVisualStyles();using(var form=new Form{StartPosition=FormStartPosition.Manual,Location=new Point(-20000,-20000),Text="TwinLink isolated drop test"}){form.Shown+=(s,e)=>File.WriteAllText(args[1],form.Handle.ToInt64().ToString());using(var timeout=new Timer{Interval=12000}){timeout.Tick+=(s,e)=>form.Close();timeout.Start();Application.Run(form);}}return 0;}
+            if(args.Length==2&&args[0]=="--foreign-drop-window"){Application.EnableVisualStyles();using(var form=new Form{StartPosition=FormStartPosition.Manual,Location=new Point(-20000,-20000),Text="TwinLink isolated drop test"}){form.Shown+=(s,e)=>{File.WriteAllText(args[1]+".tmp",form.Handle.ToInt64().ToString());File.Move(args[1]+".tmp",args[1]);};using(var timeout=new Timer{Interval=12000}){timeout.Tick+=(s,e)=>form.Close();timeout.Start();Application.Run(form);}}return 0;}
             if(args.Length==1&&args[0]=="--fake-transfer"){Console.WriteLine("transfer-stdout");Console.Error.WriteLine("transfer-stderr");return 7;}
             if(args.Length==1&&args[0]=="--slow-transfer"){System.Threading.Thread.Sleep(10000);return 0;}
             try {
@@ -423,6 +423,7 @@ namespace TwinLink {
                 }
                 pinDlg.Close();
             }
+            Check(HostHelpers.IsKaleidoscopeBlock("KALEIDOSCOPE_BLOCK:对方正在远控")&&HostHelpers.IsKaleidoscopeBlock("此电脑已有远程文件会话")&&!HostHelpers.IsKaleidoscopeBlock("连接超时"),"Kaleidoscope mutual-connection block detection");
             Fails(()=>Updater.Stage(new byte[32*1024]),"Updater rejects non-PE payload");
             Fails(()=>Updater.Stage(File.ReadAllBytes(Application.ExecutablePath)),"Updater rejects equal version");
         }
