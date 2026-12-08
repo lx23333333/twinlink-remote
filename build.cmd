@@ -1,10 +1,10 @@
 @echo off
 cd /d "%~dp0"
-echo Building TwinLink 1.6.2 ...
+echo Building TwinLink 1.7.0 ...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Build.ps1"
 if errorlevel 1 goto failed
 echo.
-echo BUILD OK   -^>  dist\TwinLink-1.6.2 (and dist\TwinLink)
+echo BUILD OK   -^>  dist\TwinLink-1.7.0 (and dist\TwinLink)
 echo ZIP        -^>  dist\TwinLink-Windows.zip
 echo.
 goto done

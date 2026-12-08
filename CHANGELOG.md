@@ -1,5 +1,36 @@
 # 更新与优化说明（Changelog）
 
+## v1.7.0（2026-12-05）
+
+### 真正实现双向文件/文件夹互拖（支持从被控端直接拖出到控制端！）
+- **被控端 → 控制端反向拖出（[src/BridgeDesktop.cs](src/BridgeDesktop.cs)、[src/SessionChannel.cs](src/SessionChannel.cs)、[src/SessionFilesForm.cs](src/SessionFilesForm.cs)）**：
+  - 在 Moonlight **窗口模式**（或双显示器跨屏）下，直接按住被控端资源管理器或桌面里的文件/文件夹，往外拖出 Moonlight 窗口边缘即可触发反向拖出；
+  - 新增 `PullDragProbe` / `PullDragOffer` / `PullDragCommit` 毫秒级通道协议：拖出瞬间自动读取被控端资源管理器或桌面选中项，仅对真实文件/文件夹生效，打游戏或拖普通窗口零误触发；
+  - 松手时自动发送 `ESC` 取消被控端原本拖拽（避免误移原文件），同时通过 `TCP 48180` 64KB 流式通道将文件/文件夹拉取至控制端。
+- **可爱粉色跟随浮标 + 精准落点识别（[src/PullDragOverlay.cs](src/PullDragOverlay.cs)）**：
+  - 拖出窗口后鼠标旁自动跟随粉色半透明气泡，实时显示拖出的文件名与落盘目标；
+  - 松手位置识别支持控制端桌面及任意资源管理器文件夹（即使未置顶也能精准识别落盘）；松手在微信、QQ、浏览器等非文件夹窗口时，自动放入控制端系统剪贴板并同时备份至控制端桌面 `TwinLink接收` 目录。
+
+---
+
+## v1.6.4（2026-11-28）
+
+### 彻底修复剪贴板无法同步与远控期间通道断开不自动重连的 3 个关键 Bug
+- **修复 Win32 `OpenClipboard(NULL)` 致命 Bug（[src/ClipboardSync.cs](src/ClipboardSync.cs)）**：此前 `1.3.2` 起 `ClipboardSync.Apply` 调用 `OpenClipboard(IntPtr.Zero)` 后再执行 `EmptyClipboard()` + `SetClipboardData()`，按 Windows 规范这会把剪贴板所有者置空导致 `SetClipboardData` 必然失败。现改为使用真实监听窗口句柄 `OpenClipboard(hook.Handle)`，彻底修好双端文字、HTML 与图片剪贴板写入。
+- **截图同步同时写入 PNG 与 `CF_DIB`**：写入图片剪贴板时同时提供 `PNG` 和 `CF_DIB`，确保微信、QQ、画图、Word 等所有 Windows 软件都能直接 `Ctrl+V` 粘贴截图；同时修复未连接前复制的同一内容在连接后被去重拦截的边界 Bug。
+- **远程画面存续期间 5 秒自动自愈重连（[src/MainForm.cs](src/MainForm.cs)）**：当对方自动更新重启 TwinLink、网络闪断或先打开 Moonlight 再开 TwinLink 时，只要 Moonlight 远程画面仍在运行，后台每 5 秒自动重新握手 `48179 / 48180` 恢复剪贴板、文件同步、隐私屏与顶部悬浮条，无需退出重连。
+
+---
+
+## v1.6.3（2026-11-28）
+
+### 被推送端可视化「⬆ 更新图标 + 进度条 + 自动重启切换新版」
+- **主界面醒目更新图标（[src/MainForm.cs](src/MainForm.cs)）**：当收到对方推送的新版通知、或连上更高版本对端时，被推送端主界面顶部状态条立即亮起粉色 **`⬆ 更新 vX.Y.Z`** 图标按钮（不再需要手动关掉软件再重开）。
+- **分块推送与实时更新进度条弹窗（[src/UpdateProgressForm.cs](src/UpdateProgressForm.cs)、[src/SessionChannel.cs](src/SessionChannel.cs)）**：新增 `UpdateOffer` / `UpdateRequest` / `UpdateChunk`（32 KB 分块）协议帧；点击「⬆ 更新」图标后弹出二次元樱花粉渐变进度条窗口，实时显示下载百分比与字节进度。
+- **自动替换并重启为新版（[src/Updater.cs](src/Updater.cs)）**：下载校验达 `100%` 后自动替换 `TwinLink.exe`、拉起新版进程并优雅退出旧进程，同时在后台自动清理 `TwinLink.old.exe` 备份（对 `1.3.3–1.6.2` 旧版仍保持整包兼容）。
+
+---
+
 ## v1.6.2（2026-11-28）
 
 ### 修复双开残留占用 48179 端口导致文件/推送更新通道失败

@@ -13,6 +13,11 @@ namespace TwinLink {
         const int MinBytes=16*1024;
         public static string PendingPath{get{return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,PendingName);}}
         public static bool HasPending(){return File.Exists(PendingPath);}
+        public static string PendingVersion(){
+            if(!HasPending())return null;
+            Version v=Read(PendingPath);
+            return v==null?null:v.ToString(3);
+        }
         public static string Running{get{return Trim(Assembly.GetExecutingAssembly().GetName().Version).ToString(3);}}
         // 版本统一裁到三段再比："1.3.2" 与 "1.3.2.0" 必须视为同一版本。
         static Version Trim(Version value){return new Version(value.Major,value.Minor,value.Build<0?0:value.Build);}
@@ -57,9 +62,17 @@ namespace TwinLink {
                 return true;
             }catch{return false;}
         }
-        // 新版本启动成功后清掉上一版备份；仍被占用就留到下次。
+        // 新版本启动成功后清掉上一版备份；若旧进程刚退出尚未释放句柄，后台短延迟重试几次。
         public static void Cleanup(){
-            try{string backup=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,BackupName);if(File.Exists(backup))File.Delete(backup);}catch{}
+            string backup=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,BackupName);
+            if(!File.Exists(backup))return;
+            try{File.Delete(backup);return;}catch{}
+            System.Threading.Tasks.Task.Run(()=>{
+                for(int i=0;i<10;i++){
+                    System.Threading.Thread.Sleep(250);
+                    try{if(!File.Exists(backup))return;File.Delete(backup);return;}catch{}
+                }
+            });
         }
     }
 }

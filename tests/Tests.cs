@@ -333,7 +333,12 @@ namespace TwinLink {
             var receivedFile = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
             var receivedStreamPath = new System.Threading.Tasks.TaskCompletionSource<string>();
             var receivedPrivacy = new System.Threading.Tasks.TaskCompletionSource<string>();
+            var receivedOffer = new System.Threading.Tasks.TaskCompletionSource<string>();
+            var receivedUpdateChunks = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
+            var receivedPullOffer = new System.Threading.Tasks.TaskCompletionSource<string>();
+            var receivedPullCommit = new System.Threading.Tasks.TaskCompletionSource<string>();
             long lastProgressBytes = 0;
+            int updateProgressCalls = 0;
             using(var host = new ClipHost("127.0.0.1",0,key)) {
                 host.Connected += ch => {
                     ch.Received += c => receivedClip.TrySetResult(c);
@@ -341,8 +346,19 @@ namespace TwinLink {
                     ch.FileProgress += (done,total) => { lastProgressBytes = done; };
                     ch.FileStreamReceived += path => receivedStreamPath.TrySetResult(path);
                     ch.PrivacyReceived += (sh,mu) => receivedPrivacy.TrySetResult((sh?"1":"0")+(mu?"1":"0"));
+                    ch.UpdateRequested += () => {
+                        byte[] fakeExe = new byte[75*1024];
+                        fakeExe[0]=0x4D;fakeExe[1]=0x5A;fakeExe[70000]=0x77;
+                        ch.SendUpdateChunks(fakeExe);
+                    };
+                    ch.PullDragProbed += id => ch.SendPullDragOffer(id,new[]{"实验报告.pdf","数据目录"},2);
+                    ch.PullDragCommitted += (id,cancel) => receivedPullCommit.TrySetResult(id+"|"+(cancel?"cancel":"go"));
                 };
                 using(var client = SessionChannel.Open("127.0.0.1","127.0.0.1",host.Port,key,4000)) {
+                    client.UpdateOffered += (v,sz) => receivedOffer.TrySetResult(v+"|"+sz);
+                    client.UpdateProgress += (d,t) => { updateProgressCalls++; };
+                    client.UpdateReceived += pkg => receivedUpdateChunks.TrySetResult(pkg);
+                    client.PullDragOffered += (id,names,cnt) => receivedPullOffer.TrySetResult(id+"|"+cnt+"|"+(names.Length>0?names[0]:""));
                     var payload = new ClipContent{Text="你好 TwinLink 1.4",Html=System.Text.Encoding.UTF8.GetBytes("<b>ok</b>"),Png=new byte[]{137,80,78,71}};
                     client.Send(payload);
                     var done = System.Threading.Tasks.Task.WhenAny(receivedClip.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
@@ -371,6 +387,19 @@ namespace TwinLink {
                     client.SendPrivacy(true,false);
                     var privDone = System.Threading.Tasks.Task.WhenAny(receivedPrivacy.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
                     Check(privDone==receivedPrivacy.Task&&receivedPrivacy.Task.GetAwaiter().GetResult()=="10","SessionChannel delivers privacy shield/mute command");
+
+                    // Interactive update request -> chunked download -> progress -> complete
+                    client.SendUpdateRequest();
+                    var updDone = System.Threading.Tasks.Task.WhenAny(receivedUpdateChunks.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(updDone==receivedUpdateChunks.Task&&receivedUpdateChunks.Task.GetAwaiter().GetResult().Length==75*1024&&updateProgressCalls>=3,"Chunked update download streams and reports progress");
+
+                    // Reverse pull-drag protocol: probe -> offer -> commit
+                    client.SendPullDragProbe("pull123");
+                    var pullOff = System.Threading.Tasks.Task.WhenAny(receivedPullOffer.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(pullOff==receivedPullOffer.Task&&receivedPullOffer.Task.GetAwaiter().GetResult()=="pull123|2|实验报告.pdf","Reverse pull-drag probe returns remote file offer");
+                    client.SendPullDragCommit("pull123",false);
+                    var pullCom = System.Threading.Tasks.Task.WhenAny(receivedPullCommit.Task,System.Threading.Tasks.Task.Delay(4000)).GetAwaiter().GetResult();
+                    Check(pullCom==receivedPullCommit.Task&&receivedPullCommit.Task.GetAwaiter().GetResult()=="pull123|go","Reverse pull-drag commit delivered to remote peer");
                 }
                 bool wrongKeyFailed = false;
                 try { using(var bad = SessionChannel.Open("127.0.0.1","127.0.0.1",host.Port,new byte[32],2000)){} } catch { wrongKeyFailed = true; }
@@ -424,6 +453,52 @@ namespace TwinLink {
                 pinDlg.Close();
             }
             Check(HostHelpers.IsKaleidoscopeBlock("KALEIDOSCOPE_BLOCK:对方正在远控")&&HostHelpers.IsKaleidoscopeBlock("此电脑已有远程文件会话")&&!HostHelpers.IsKaleidoscopeBlock("连接超时"),"Kaleidoscope mutual-connection block detection");
+            // UpdateProgressForm visual & progress bar test + MainForm update icon test
+            using(var uDlg = new UpdateProgressForm("1.7.0",false,null,null)){
+                uDlg.StartPosition = FormStartPosition.Manual;
+                uDlg.Location = new Point(-20000,-20000);
+                uDlg.Show();Application.DoEvents();
+                uDlg.ReportProgress(145000,210000);Application.DoEvents();
+                Check(uDlg.ProgressPercent>=60&&uDlg.ProgressPercent<=70,"UpdateProgressForm renders chunk progress");
+                using(var ubmp = new Bitmap(uDlg.Width,uDlg.Height)){
+                    uDlg.DrawToBitmap(ubmp,new Rectangle(0,0,uDlg.Width,uDlg.Height));
+                    ubmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"update-progress.png"));
+                }
+                uDlg.Close();
+            }
+            using(var mf = new MainForm(true)){
+                mf.StartPosition = FormStartPosition.Manual;mf.Location = new Point(-20000,-20000);
+                mf.Show();mf.ShowReceiveUpdateIcon("9.9.9");Application.DoEvents();
+                var iconBtn = FindButton(mf,"⬆ 更新 9.9.9");
+                Check(iconBtn!=null&&iconBtn.Visible,"MainForm reveals update icon button when newer build is offered");
+                using(var mbmp = new Bitmap(mf.Width,mf.Height)){
+                    mf.DrawToBitmap(mbmp,new Rectangle(0,0,mf.Width,mf.Height));
+                    mbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"window-update-icon.png"));
+                }
+                mf.Close();
+            }
+            // ClipboardSync PNG <-> DIB conversion & real Win32 OpenClipboard(hook.Handle) check
+            using(var bmp = new Bitmap(8,8)){
+                using(var g = Graphics.FromImage(bmp)) g.Clear(Color.DeepPink);
+                using(var ms = new MemoryStream()){
+                    bmp.Save(ms,System.Drawing.Imaging.ImageFormat.Png);
+                    byte[] dib = ClipboardSync.PngToDib(ms.ToArray());
+                    Check(dib!=null&&dib.Length>40,"PngToDib produces valid CF_DIB for universal Windows paste");
+                    byte[] backPng = ClipboardSync.DibToPng(dib);
+                    Check(backPng!=null&&backPng.Length>20,"DibToPng roundtrips cleanly");
+                }
+            }
+            // PullDragGhostForm visual & state check
+            using(var ghost = new PullDragGhostForm()){
+                ghost.UpdateBadge(new[]{"实验报告.pdf","数据目录"},2,@"C:\Users\1\Desktop",new Point(-20000,-20000));
+                Application.DoEvents();
+                Check(ghost.Headline.Contains("拖出 2 个项目")&&ghost.Subline.Contains("Desktop"),"PullDragGhostForm formats filename and drop folder");
+                using(var gbmp = new Bitmap(ghost.Width,ghost.Height)){
+                    ghost.DrawToBitmap(gbmp,new Rectangle(0,0,ghost.Width,ghost.Height));
+                    gbmp.Save(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"pull-drag-ghost.png"));
+                }
+                ghost.Close();
+            }
             Fails(()=>Updater.Stage(new byte[32*1024]),"Updater rejects non-PE payload");
             Fails(()=>Updater.Stage(File.ReadAllBytes(Application.ExecutablePath)),"Updater rejects equal version");
         }

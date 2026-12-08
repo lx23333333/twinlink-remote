@@ -20,7 +20,12 @@ namespace TwinLink {
         readonly System.Windows.Forms.Timer dragTimer=new System.Windows.Forms.Timer{Interval=60};
         readonly NativeFileDrop dropTarget;
         readonly DropCatcherForm catcher=new DropCatcherForm();
-        bool wasLeftDown,dragStartedOutside,dragBlockedForClick;
+        readonly PullDragGhostForm pullGhost=new PullDragGhostForm();
+        bool wasLeftDown,dragStartedOutside,dragStartedInsideMoonlight,dragBlockedForClick;
+        string pullProbeId;
+        string[] pullOfferNames;
+        int pullOfferCount;
+        readonly Dictionary<string,string[]> pendingPullPaths=new Dictionary<string,string[]>();
         DateTime catcherShownAt;
         string dropError,peerBuild;
         readonly NotifyIcon notification;
@@ -38,6 +43,10 @@ namespace TwinLink {
         public event Action StopRequested;
         public event Action<string> ProgressChanged;
         public event Action<bool,bool> PrivacyReceived;
+        public event Action<string> UpdateAvailable;
+        public event Action<int,int> UpdateDownloadProgress;
+        public event Action<string> UpdateReady;
+        public event Action<string> UpdateFailed;
         DateTime streamStartUtc;
         string sessionPeer;
         ClipboardSync clipSync;
@@ -63,8 +72,8 @@ namespace TwinLink {
             timer.Tick+=async(s,e)=>await Tick();
             dragTimer.Tick+=(s,e)=>UpdateDropTarget();
             FormClosing+=(s,e)=>{if(!terminating){e.Cancel=true;Hide();return;}if(sending||polling||starting){e.Cancel=true;closing=true;Stop();state.Text="正在停止，请等待当前文件处理结束…";}else Stop();};
-            FormClosed+=(s,e)=>{timer.Dispose();dragTimer.Dispose();HideCatcher();dropTarget.Dispose();catcher.Dispose();StopClip();if(clipSync!=null){clipSync.Dispose();clipSync=null;}if(ownsNotification)notification.Dispose();if(lifetime!=null)lifetime.Dispose();};
-            try{clipSync=new ClipboardSync();clipSync.LocalChanged+=QueueClip;}catch(Exception ex){clipSync=null;Log("剪贴板同步未启用："+ex.Message);}
+            FormClosed+=(s,e)=>{timer.Dispose();dragTimer.Dispose();HideCatcher();HidePullGhost();dropTarget.Dispose();catcher.Dispose();pullGhost.Dispose();StopClip();if(clipSync!=null){clipSync.Dispose();clipSync=null;}if(ownsNotification)notification.Dispose();if(lifetime!=null)lifetime.Dispose();};
+            try{clipSync=new ClipboardSync();clipSync.CanSend=_=>enabled&&streamActive&&clipText.Checked&&clipLink!=null;clipSync.LocalChanged+=QueueClip;}catch(Exception ex){clipSync=null;Log("剪贴板同步未启用："+ex.Message);}
             Log("双方保持新版 TwinLink 运行即可。支持文件和文件夹（自动打包解压），每批最多 256 项 / 10 GB。");
             Log("文本、网页富文本与图片在远程画面建立后自动双向同步；已处理的临时传输包会自动清理。");
             var ensureHandle=Handle;
@@ -90,7 +99,7 @@ namespace TwinLink {
                 state.Text="已自动准备："+self+" ↔ "+remote+"；随远程会话开始和结束。";Log(state.Text);
             } finally {starting=false;toggle.Enabled=true;if(closing)BeginInvoke((Action)(()=>Close()));}
         }
-        void Stop(){enabled=false;streamActive=false;timer.Stop();dragTimer.Stop();HideCatcher();dropTarget.Detach();StopClip();if(ownsNotification)notification.Visible=false;if(lifetime!=null)lifetime.Cancel();if(sessionLock!=null){sessionLock.Dispose();sessionLock=null;}toggle.Enabled=false;state.Text="本次文件同步已停止，重新连接远程桌面后会自动恢复。";}
+        void Stop(){enabled=false;streamActive=false;timer.Stop();dragTimer.Stop();HideCatcher();HidePullGhost();pendingPullPaths.Clear();dropTarget.Detach();StopClip();if(ownsNotification)notification.Visible=false;if(lifetime!=null)lifetime.Cancel();if(sessionLock!=null){sessionLock.Dispose();sessionLock=null;}toggle.Enabled=false;state.Text="本次文件同步已停止，重新连接远程桌面后会自动恢复。";}
         async Task Tick(){
             if(!enabled||!streamActive||polling)return;polling=true;
             try {
@@ -117,25 +126,80 @@ namespace TwinLink {
         public static bool IsCopy(IDataObject data){if(data==null)return false;var effect=data.GetData("Preferred DropEffect") as MemoryStream;if(effect==null)return true;byte[] bytes=effect.ToArray();return bytes.Length<4||(BitConverter.ToInt32(bytes,0)&2)==0;}
         bool CanReceiveDrop(){return enabled&&streamActive&&outgoing&&drag.Checked&&!sending&&sessionPeer==remote;}
         void HideCatcher(){if(catcher!=null&&!catcher.IsDisposed&&catcher.Visible)catcher.Hide();}
+        void HidePullGhost(){if(pullGhost!=null&&!pullGhost.IsDisposed&&pullGhost.Visible)pullGhost.Hide();}
+        void ResetPullState(bool notifyCancel){
+            string id=pullProbeId;
+            pullProbeId=null;pullOfferNames=null;pullOfferCount=0;
+            HidePullGhost();
+            if(notifyCancel&&!String.IsNullOrEmpty(id)){
+                SessionChannel link=clipLink;
+                if(link!=null)Task.Run(()=>{try{link.SendPullDragCommit(id,true);}catch{}});
+            }
+        }
         void UpdateDropTarget(){
             try{
-                if(!CanReceiveDrop()){HideCatcher();wasLeftDown=false;dragStartedOutside=false;return;}
+                if(!CanReceiveDrop()){HideCatcher();ResetPullState(true);wasLeftDown=false;dragStartedOutside=false;dragStartedInsideMoonlight=false;return;}
                 if(dropTarget.Window!=catcher.Handle)dropTarget.Attach(catcher.Handle);
                 bool leftDown=BridgeDesktop.LeftButtonDown();
+                Rectangle? bounds=BridgeDesktop.MoonlightBounds();
+                Point cursor=Cursor.Position;
+                bool insideMoonlight=bounds!=null&&bounds.Value.Contains(cursor);
+
                 if(leftDown&&!wasLeftDown){
                     IntPtr fg=BridgeDesktop.GetForegroundWindow();
-                    dragStartedOutside=fg!=catcher.Handle&&!BridgeDesktop.IsMoonlight(fg);
+                    bool fgIsMoonlight=BridgeDesktop.IsMoonlight(fg);
+                    dragStartedOutside=fg!=catcher.Handle&&!fgIsMoonlight&&!insideMoonlight;
+                    dragStartedInsideMoonlight=fgIsMoonlight&&insideMoonlight&&SupportsPullDrag();
                     dragBlockedForClick=false;
+                    ResetPullState(false);
                 }
-                wasLeftDown=leftDown;
-                if(!leftDown){
-                    dragStartedOutside=false;dragBlockedForClick=false;
+                if(!leftDown&&wasLeftDown){
+                    // 松手瞬间：如果正在从被控端拖出文件且松手在 Moonlight 外部，锁定控制端落点目录并提交拉取！
+                    if(dragStartedInsideMoonlight&&!String.IsNullOrEmpty(pullProbeId)&&pullOfferCount>0&&!insideMoonlight){
+                        string commitId=pullProbeId;
+                        string targetFolder=BridgeDesktop.FolderAtPoint(cursor)??"";
+                        dropFolders[commitId]=targetFolder;
+                        Log(String.IsNullOrEmpty(targetFolder)
+                            ?"已松手拉取对方文件（"+pullOfferCount+" 项）：收到后将自动放入本机剪贴板并存桌面「TwinLink接收」。"
+                            :"已松手拉取对方文件（"+pullOfferCount+" 项），目标目录："+targetFolder);
+                        pullProbeId=null;pullOfferNames=null;pullOfferCount=0;
+                        HidePullGhost();
+                        SessionChannel link=clipLink;
+                        if(link!=null)Task.Run(()=>{try{link.SendPullDragCommit(commitId,false);}catch(Exception ex){LogSafe("拉取文件指令未送达："+ex.Message);}});
+                    }else if(!String.IsNullOrEmpty(pullProbeId)){
+                        ResetPullState(true);
+                    }
+                    dragStartedOutside=false;dragStartedInsideMoonlight=false;dragBlockedForClick=false;
                     if(!dropTarget.HasActiveDrag)HideCatcher();
+                    wasLeftDown=false;
                     return;
                 }
-                if(!dragStartedOutside||dragBlockedForClick){HideCatcher();return;}
-                Rectangle? bounds=BridgeDesktop.MoonlightBounds();
-                if(bounds==null||!bounds.Value.Contains(Cursor.Position)){
+                wasLeftDown=leftDown;
+
+                // 方向 1：被控端 → 控制端（窗口模式拖出 Moonlight 边界）
+                if(leftDown&&dragStartedInsideMoonlight){
+                    HideCatcher();
+                    if(bounds!=null&&!insideMoonlight){
+                        if(pullProbeId==null){
+                            pullProbeId=Guid.NewGuid().ToString("N");
+                            pullOfferCount=0;pullOfferNames=null;
+                            string probeId=pullProbeId;
+                            SessionChannel link=clipLink;
+                            if(link!=null)Task.Run(()=>{try{link.SendPullDragProbe(probeId);}catch{}});
+                        }else if(pullOfferCount>0){
+                            string hoverFolder=BridgeDesktop.FolderAtPoint(cursor);
+                            pullGhost.UpdateBadge(pullOfferNames,pullOfferCount,hoverFolder,cursor);
+                        }
+                    }else{
+                        HidePullGhost();
+                    }
+                    return;
+                }
+
+                // 方向 2：控制端 → 被控端（从控制端文件夹/桌面拖入 Moonlight）
+                HidePullGhost();
+                if(!leftDown||!dragStartedOutside||dragBlockedForClick){HideCatcher();return;}
+                if(bounds==null||!insideMoonlight){
                     if(!dropTarget.HasActiveDrag)HideCatcher();
                     return;
                 }
@@ -147,6 +211,10 @@ namespace TwinLink {
                 dropError=null;
             }catch(Exception ex){if(dropError!=ex.Message){Log(ex.Message);dropError=ex.Message;}}
         }
+        bool SupportsPullDrag(){
+            if(clipLink==null||String.IsNullOrEmpty(peerBuild))return false;
+            try{return new Version(peerBuild).CompareTo(new Version(1,7,0))>=0;}catch{return false;}
+        }
         bool SupportsDirectFileChannel(){
             if(clipLink==null||String.IsNullOrEmpty(peerBuild))return false;
             try{return new Version(peerBuild).CompareTo(new Version(1,5,3))>=0;}catch{return false;}
@@ -154,6 +222,10 @@ namespace TwinLink {
         bool SupportsChunkedStream(){
             if(clipLink==null||String.IsNullOrEmpty(peerBuild))return false;
             try{return new Version(peerBuild).CompareTo(new Version(1,6,0))>=0;}catch{return false;}
+        }
+        bool SupportsInteractiveUpdate(){
+            if(clipLink==null||String.IsNullOrEmpty(peerBuild))return false;
+            try{return new Version(peerBuild).CompareTo(new Version(1,6,3))>=0;}catch{return false;}
         }
         void ReportTransferProgress(string label,long done,long total){
             if(total<=0)return;
@@ -202,20 +274,20 @@ namespace TwinLink {
                 var result=await FileTransfer.Run(executable,FileTransfer.SendArgs(destination,packet),token);if(result.ExitCode!=0)throw new IOException("文件请求发送失败："+result.Output);
             }finally{try{File.Delete(packet);}catch{}}
         }
-        async Task Send(string[] paths,string action){
+        async Task Send(string[] paths,string action,string explicitId=null){
             if(sending){Log("正在传输，请等待完成后重试复制或拖拽。");return;}if(!enabled)return;sending=true;cancelBtn.Enabled=true;HideCatcher();
             if(sendCancellation!=null)sendCancellation.Dispose();
             sendCancellation=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             string tempZipDir=Path.Combine(Core.Home,"session-outbox","zip-"+Guid.NewGuid().ToString("N"));
             try {
-                var token=sendCancellation.Token;string id=Guid.NewGuid().ToString("N");
+                var token=sendCancellation.Token;string id=String.IsNullOrEmpty(explicitId)?Guid.NewGuid().ToString("N"):explicitId;
                 if(paths.Any(p=>!File.Exists(p)&&!Directory.Exists(p)))throw new ArgumentException("所选文件或文件夹不存在。");
                 bool hasDir=paths.Any(p=>Directory.Exists(p));
                 if(hasDir)Log("检测到文件夹，正在自动打包准备发送…");
                 bool[] isDir=null;
                 string[] prepared=await Task.Run(()=>BridgePacket.PrepareTransferItems(paths,tempZipDir,out isDir));
                 token.ThrowIfCancellationRequested();
-                if(action=="drop")await SendPacket(BridgePacket.Message(id,self,remote,"begin-drop"),new string[0],token);
+                if(action=="drop"&&String.IsNullOrEmpty(explicitId))await SendPacket(BridgePacket.Message(id,self,remote,"begin-drop"),new string[0],token);
                 string notice="正在同步 "+paths.Length+" 个"+(hasDir?"项目（含文件夹）":"文件")+"，等待对端确认…";
                 Log(notice);
                 if(notification.Visible&&action=="clipboard")notification.ShowBalloonTip(3000,"TwinLink 正在同步文件",notice,ToolTipIcon.Info);
@@ -239,7 +311,10 @@ namespace TwinLink {
             var reply=BridgePacket.Message(message.Id,self,remote,"ack");
             try {
                 string target=null;
-                if(message.Action=="drop"){dropFolders.TryGetValue(message.Id,out target);if(String.IsNullOrEmpty(target))target=BridgeDesktop.CurrentFolderOrNull();}
+                if(message.Action=="drop"){
+                    bool hadPreset=dropFolders.TryGetValue(message.Id,out target);
+                    if(!hadPreset&&String.IsNullOrEmpty(target))target=BridgeDesktop.CurrentFolderOrNull();
+                }
                 string directory=Path.Combine(cacheRoot,message.Id+"-"+Guid.NewGuid().ToString("N"));
                 await Task.Run(()=>BridgePacket.Read(packet,expected,local,activeKey,directory));token.ThrowIfCancellationRequested();
                 var clipList=new StringCollection();
@@ -324,12 +399,58 @@ namespace TwinLink {
             clipLink=channel;
             channel.Received+=content=>RunOnUi(()=>ApplyClip(content));
             channel.UpdateReceived+=package=>RunOnUi(()=>ApplyUpdate(package));
+            channel.UpdateOffered+=(ver,size)=>RunOnUi(()=>{
+                string msg="对方推送了新版 TwinLink "+ver+"（"+HostHelpers.FormatBytes(size)+"），点击主界面「⬆ 更新」图标即可一键更新并自动重启！";
+                Log(msg);
+                if(notification.Visible)notification.ShowBalloonTip(8000,"TwinLink 有新版本可更新 ♡",msg,ToolTipIcon.Info);
+                var h=UpdateAvailable;if(h!=null)h(ver);
+            });
+            channel.UpdateRequested+=()=>{
+                Task.Run(()=>{
+                    try{
+                        channel.SendUpdateChunks(File.ReadAllBytes(Application.ExecutablePath));
+                        LogSafe("已响应对方更新请求，已发送 TwinLink "+Core.Build+" 更新包。");
+                    }catch(Exception ex){LogSafe("响应更新请求未完成："+ex.Message);}
+                });
+            };
+            channel.UpdateProgress+=(done,total)=>RunOnUi(()=>{var h=UpdateDownloadProgress;if(h!=null)h(done,total);});
             channel.FileReceived+=packet=>RunOnUi(()=>{var _=ReceiveDirectPacket(packet);});
             channel.FileProgress+=(done,total)=>{if(streamStartUtc==DateTime.MinValue)streamStartUtc=DateTime.UtcNow;ReportTransferProgress("正在接收",done,total);if(done>=total)streamStartUtc=DateTime.MinValue;};
             channel.FileStreamReceived+=streamPath=>RunOnUi(()=>{var _=ReceiveStreamedFile(streamPath);});
             channel.PrivacyReceived+=(shield,mute)=>RunOnUi(()=>{var h=PrivacyReceived;if(h!=null)h(shield,mute);});
+            channel.PullDragProbed+=probeId=>RunOnUi(()=>HandleRemotePullProbe(channel,probeId));
+            channel.PullDragOffered+=(probeId,names,count)=>RunOnUi(()=>{
+                if(probeId!=pullProbeId)return;
+                pullOfferNames=names;pullOfferCount=count;
+                if(count>0&&dragStartedInsideMoonlight&&BridgeDesktop.LeftButtonDown()){
+                    Rectangle? b=BridgeDesktop.MoonlightBounds();
+                    Point c=Cursor.Position;
+                    if(b!=null&&!b.Value.Contains(c))pullGhost.UpdateBadge(names,count,BridgeDesktop.FolderAtPoint(c),c);
+                }
+            });
+            channel.PullDragCommitted+=(probeId,cancel)=>RunOnUi(()=>HandleRemotePullCommit(probeId,cancel));
             channel.Closed+=reason=>RunOnUi(()=>{if(clipLink==channel)clipLink=null;Log("剪贴板通道已结束："+reason);});
-            Log("剪贴板与流式文件通道已就绪：文本、截图、文件与文件夹均可自动双向直传。");
+            Log("剪贴板与流式文件通道已就绪：文本、截图、文件与文件夹均可自动双向直传与双向互拖。");
+        }
+        void HandleRemotePullProbe(SessionChannel channel,string probeId){
+            if(!enabled||!streamActive||outgoing||!drag.Checked||sending||String.IsNullOrEmpty(probeId))return;
+            string[] selected=BridgeDesktop.SelectedShellItems();
+            if(selected.Length>0){
+                pendingPullPaths[probeId]=selected;
+                string[] names=selected.Take(3).Select(p=>Path.GetFileName(p.TrimEnd('\\','/'))).ToArray();
+                Task.Run(()=>{try{channel.SendPullDragOffer(probeId,names,selected.Length);}catch{}});
+            }else{
+                Task.Run(()=>{try{channel.SendPullDragOffer(probeId,new string[0],0);}catch{}});
+            }
+        }
+        void HandleRemotePullCommit(string probeId,bool cancel){
+            string[] paths;
+            if(String.IsNullOrEmpty(probeId)||!pendingPullPaths.TryGetValue(probeId,out paths))return;
+            pendingPullPaths.Remove(probeId);
+            if(cancel||!enabled||!streamActive||sending||paths.Length==0)return;
+            BridgeDesktop.CancelActiveDrag();
+            Log("响应对方反向拖出请求：准备发送 "+paths.Length+" 个项目…");
+            var _=Send(paths,"drop",probeId);
         }
         async Task ReceiveStreamedFile(string streamPath){
             if(!enabled||String.IsNullOrEmpty(streamPath)||!File.Exists(streamPath))return;
@@ -352,24 +473,47 @@ namespace TwinLink {
             if(clipSync==null)return;
             try{clipSync.Apply(content);}catch(Exception ex){Log("剪贴板写入未完成："+ex.Message);}
         }
-        // 更新包只落在程序目录等下次启动应用，不重启、不打断当前会话。
+        // 更新包落地校验后，通知主界面显示更新图标或在进度窗口中自动重启切换为新版。
         void ApplyUpdate(byte[] package){
             if(!enabled)return;
             try{
                 Version version=Updater.Stage(package);
-                string message="对方推送了 TwinLink "+version.ToString(3)+"，关闭并重新打开本程序后生效。";
+                string verText=version.ToString(3);
+                string message="TwinLink "+verText+" 已下载校验完毕，点击「⬆ 更新」图标即可自动重启切换为新版！";
                 Log(message);
-                if(notification.Visible)notification.ShowBalloonTip(8000,"TwinLink 更新已就绪",message,ToolTipIcon.Info);
+                if(notification.Visible)notification.ShowBalloonTip(8000,"TwinLink 更新已就绪 ♡",message,ToolTipIcon.Info);
                 if(state!=null)state.Text=message;
-            }catch(Exception ex){Log("更新包未应用："+ex.Message);}
+                var h=UpdateReady;if(h!=null)h(verText);
+            }catch(Exception ex){
+                Log("更新包未应用："+ex.Message);
+                var fh=UpdateFailed;if(fh!=null)fh(ex.Message);
+            }
         }
-        // 把本机正在运行的这个 exe 原样推给对方；对方校验版本后会等待重启应用。
+        // 被推送端点击更新图标后主动拉取分块更新包，实时驱动进度条。
+        public void RequestUpdate(){
+            SessionChannel channel=clipLink;
+            if(channel==null)throw new InvalidOperationException("当前会话通道未连接，无法拉取更新包。");
+            Task.Run(()=>{
+                try{channel.SendUpdateRequest();}
+                catch(Exception ex){RunOnUi(()=>{var fh=UpdateFailed;if(fh!=null)fh("请求更新失败："+ex.Message);});}
+            });
+        }
+        // 把本机新版推送给对方：对方 >= 1.6.3 时先发更新通知点亮对方更新图标，由对方点击后显示进度条并自动重启；旧版直接发整包。
         public void PushBuild(){
             SessionChannel channel=clipLink;
             if(channel==null)throw new InvalidOperationException("更新随远程会话推送，当前通道尚未就绪，请稍后重试。");
-            SessionChannel link=channel;string version=Core.Build;
+            SessionChannel link=channel;string version=Core.Build;bool interactive=SupportsInteractiveUpdate();
             Task.Run(()=>{
-                try{link.SendUpdate(File.ReadAllBytes(Application.ExecutablePath));LogSafe("已向对方推送 TwinLink "+version+"，对方重启后生效。");}
+                try{
+                    if(interactive){
+                        int bytes=(int)new FileInfo(Application.ExecutablePath).Length;
+                        link.SendUpdateOffer(version,bytes);
+                        LogSafe("已通知对方有新版 TwinLink "+version+"，对方主界面已亮起「⬆ 更新」图标，点击后即可看进度条并自动重启升级。");
+                    }else{
+                        link.SendUpdate(File.ReadAllBytes(Application.ExecutablePath));
+                        LogSafe("已向对方推送 TwinLink "+version+"，对方重启后生效。");
+                    }
+                }
                 catch(Exception ex){LogSafe("推送更新未完成："+ex.Message);}
             });
         }

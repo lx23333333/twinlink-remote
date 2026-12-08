@@ -141,3 +141,16 @@
 
 - `scripts\Build.ps1 -Test` 编译并运行 `Tests.exe`：全部 150 项自动化检查通过。
 - 离屏渲染截图校验：`window.png`、`settings-window.png`、`guide-window.png`、`pin-window.png`、`privacy-screen.png`、`floating-bar.png`、`session-files-window.png`、`file-transfer-window.png`、`installer-window.png` 均已生成并核对无裁切。
+
+## 1.6.2–1.7.0 双向互拖、剪贴板修复与可视化更新：范围与验证结果
+
+日期：2026-12-08。改动：
+- **单实例自动接管与 48179 连接解耦（1.6.2）**：启动新版时自动结束托盘残留旧进程，避免端口冲突；控制端发起连接不再受本机 48179 监听失败阻塞。
+- **被推送端可视化更新图标 + 进度条 + 自动重启（1.6.3）**：新增 `src/UpdateProgressForm.cs` 与 `UpdateOffer` / `UpdateRequest` / `UpdateChunk`（32 KB 分块）协议，主界面自动亮起粉色 `⬆ 更新` 图标，点击后实时显示进度条并自动替换重启切换新版。
+- **彻底修复剪贴板同步与 5 秒自动自愈重连（1.6.4）**：修复 `ClipboardSync.Apply` 使用 `OpenClipboard(IntPtr.Zero)` 导致 `SetClipboardData` 失败的 Win32 底层 Bug（改用 `hook.Handle`），截图同时写入 `PNG` 与 `CF_DIB`，并在 Moonlight 存续期间每 5 秒自动重连 `48179 / 48180`。
+- **被控端 → 控制端反向文件/文件夹拖出（1.7.0）**：新增 `src/PullDragOverlay.cs` 可爱粉色跟随气泡、`BridgeDesktop.SelectedShellItems` / `FolderAtPoint` / `CancelActiveDrag` 以及 `PullDragProbe` / `PullDragOffer` / `PullDragCommit` 协议，实现窗口模式/双屏下从被控端直接拖出文件或文件夹到控制端精准落盘。
+
+### 已验证（158 项本地检查全部通过）
+
+- `scripts\Build.ps1 -Test` 编译并运行 `Tests.exe`：全部 **158 项** 自动化检查通过（新增更新分块流、更新图标显示、进度条弹窗、`PngToDib`/`DibToPng` 往返、反向拖出 `Probe -> Offer -> Commit` 回环与粉色跟随气泡渲染检查）。
+- 新增离屏渲染校验：`window-update-icon.png`、`update-progress.png`、`pull-drag-ghost.png` 均已核对无裁切。

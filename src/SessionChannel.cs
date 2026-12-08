@@ -16,7 +16,7 @@ namespace TwinLink {
         public const int MaxFrame=20*1024*1024;
         public const int MaxFileFrame=64*1024*1024;
         public const int ChunkSize=64*1024;
-        const byte Hello=1,Ok=3,Clip=4,Bye=5,Update=6,FilePacket=7,FileChunkStart=8,FileChunkData=9,FileChunkEnd=10,PrivacyCommand=11,FileChunkAbort=12;
+        const byte Hello=1,Ok=3,Clip=4,Bye=5,Update=6,FilePacket=7,FileChunkStart=8,FileChunkData=9,FileChunkEnd=10,PrivacyCommand=11,FileChunkAbort=12,UpdateOffer=13,UpdateRequest=14,UpdateChunk=15,PullDragProbe=16,PullDragOffer=17,PullDragCommit=18;
         readonly TcpClient client;
         readonly NetworkStream stream;
         readonly object sendGate=new object();
@@ -25,12 +25,20 @@ namespace TwinLink {
         FileStream activeStream;
         long activeStreamTotal,activeStreamReceived;
         DateTime lastProgressReport;
+        MemoryStream pendingUpdateBuffer;
+        int pendingUpdateTotal;
         public event Action<ClipContent> Received;
         public event Action<byte[]> UpdateReceived;
+        public event Action<string,int> UpdateOffered;
+        public event Action UpdateRequested;
+        public event Action<int,int> UpdateProgress;
         public event Action<byte[]> FileReceived;
         public event Action<string> FileStreamReceived;
         public event Action<long,long> FileProgress;
         public event Action<bool,bool> PrivacyReceived;
+        public event Action<string> PullDragProbed;
+        public event Action<string,string[],int> PullDragOffered;
+        public event Action<string,bool> PullDragCommitted;
         public event Action<string> Closed;
         SessionChannel(TcpClient socket){client=socket;stream=socket.GetStream();}
         public static string Mac(byte[] key,string nonce){
@@ -78,6 +86,12 @@ namespace TwinLink {
                     else if(frame[0]==FileChunkEnd)HandleChunkEnd(frame);
                     else if(frame[0]==FileChunkAbort)AbortActiveStream();
                     else if(frame[0]==PrivacyCommand){if(frame.Length>=3){var handler=PrivacyReceived;if(handler!=null)handler(frame[1]!=0,frame[2]!=0);}}
+                    else if(frame[0]==UpdateOffer)HandleUpdateOffer(frame);
+                    else if(frame[0]==UpdateRequest){var handler=UpdateRequested;if(handler!=null)handler();}
+                    else if(frame[0]==UpdateChunk)HandleUpdateChunk(frame);
+                    else if(frame[0]==PullDragProbe)HandlePullDragProbe(frame);
+                    else if(frame[0]==PullDragOffer)HandlePullDragOffer(frame);
+                    else if(frame[0]==PullDragCommit)HandlePullDragCommit(frame);
                     else if(frame[0]==Bye)break;
                 }
             }catch(ObjectDisposedException){}catch(IOException){}catch(Exception ex){reason=ex.Message;}
@@ -92,6 +106,58 @@ namespace TwinLink {
             if(package.Length>MaxFrame-1)throw new InvalidDataException("更新包超过通道上限。");
             Write(Update,package);
         }
+        public void SendUpdateOffer(string version,int totalBytes){
+            byte[] json=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new{version=version??"",size=totalBytes}));
+            Write(UpdateOffer,json);
+        }
+        public void SendUpdateRequest(){
+            Write(UpdateRequest,new byte[0]);
+        }
+        // 分块推送更新包（32KB/块），便于被推送端实时展示平滑更新进度条。
+        public void SendUpdateChunks(byte[] package){
+            if(package==null||package.Length==0)throw new ArgumentException("更新包为空。");
+            if(package.Length>MaxFrame-1)throw new InvalidDataException("更新包超过通道上限。");
+            const int slice=32*1024;
+            int total=package.Length;
+            for(int offset=0;offset<total;offset+=slice){
+                int count=Math.Min(slice,total-offset);
+                byte[] payload=new byte[8+count];
+                Buffer.BlockCopy(BitConverter.GetBytes(IPAddress.HostToNetworkOrder(offset)),0,payload,0,4);
+                Buffer.BlockCopy(BitConverter.GetBytes(IPAddress.HostToNetworkOrder(total)),0,payload,4,4);
+                Buffer.BlockCopy(package,offset,payload,8,count);
+                Write(UpdateChunk,payload);
+            }
+        }
+        void HandleUpdateOffer(byte[] frame){
+            try{
+                var data=new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(Encoding.UTF8.GetString(frame,1,frame.Length-1));
+                if(data==null)return;
+                string ver=data.ContainsKey("version")?Convert.ToString(data["version"]):"";
+                int size=data.ContainsKey("size")?Convert.ToInt32(data["size"]):0;
+                var handler=UpdateOffered;if(handler!=null)handler(ver,size);
+            }catch{}
+        }
+        void HandleUpdateChunk(byte[] frame){
+            if(frame.Length<=9)return;
+            int offset=IPAddress.NetworkToHostOrder(BitConverter.ToInt32(frame,1));
+            int total=IPAddress.NetworkToHostOrder(BitConverter.ToInt32(frame,5));
+            int count=frame.Length-9;
+            if(total<=0||total>MaxFrame-1||offset<0||offset+count>total)return;
+            if(offset==0||pendingUpdateBuffer==null||pendingUpdateTotal!=total){
+                if(pendingUpdateBuffer!=null)pendingUpdateBuffer.Dispose();
+                pendingUpdateBuffer=new MemoryStream(total);
+                pendingUpdateTotal=total;
+            }
+            if(pendingUpdateBuffer.Length!=offset)return;
+            pendingUpdateBuffer.Write(frame,9,count);
+            int received=(int)pendingUpdateBuffer.Length;
+            var prog=UpdateProgress;if(prog!=null)try{prog(received,total);}catch{}
+            if(received==total){
+                byte[] complete=pendingUpdateBuffer.ToArray();
+                pendingUpdateBuffer.Dispose();pendingUpdateBuffer=null;pendingUpdateTotal=0;
+                var handler=UpdateReceived;if(handler!=null)handler(complete);
+            }
+        }
         public void SendFilePacket(byte[] packet){
             if(packet==null||packet.Length==0)throw new ArgumentException("文件包为空。");
             if(packet.Length>MaxFileFrame-1)throw new InvalidDataException("文件包超过直传通道上限。");
@@ -99,6 +165,47 @@ namespace TwinLink {
         }
         public void SendPrivacy(bool shield,bool mute){
             Write(PrivacyCommand,new byte[]{shield?(byte)1:(byte)0,mute?(byte)1:(byte)0});
+        }
+        public void SendPullDragProbe(string id){
+            byte[] json=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new{id=id??""}));
+            Write(PullDragProbe,json);
+        }
+        public void SendPullDragOffer(string id,string[] names,int count){
+            byte[] json=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new{id=id??"",names=names??new string[0],count=count}));
+            Write(PullDragOffer,json);
+        }
+        public void SendPullDragCommit(string id,bool cancel){
+            byte[] json=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new{id=id??"",cancel=cancel}));
+            Write(PullDragCommit,json);
+        }
+        void HandlePullDragProbe(byte[] frame){
+            try{
+                var data=new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(Encoding.UTF8.GetString(frame,1,frame.Length-1));
+                string id=(data!=null&&data.ContainsKey("id"))?Convert.ToString(data["id"]):"";
+                var h=PullDragProbed;if(h!=null)h(id);
+            }catch{}
+        }
+        void HandlePullDragOffer(byte[] frame){
+            try{
+                var data=new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(Encoding.UTF8.GetString(frame,1,frame.Length-1));
+                if(data==null)return;
+                string id=data.ContainsKey("id")?Convert.ToString(data["id"]):"";
+                int count=data.ContainsKey("count")?Convert.ToInt32(data["count"]):0;
+                var list=new System.Collections.Generic.List<string>();
+                if(data.ContainsKey("names")&&data["names"] is System.Collections.IEnumerable){
+                    foreach(object item in (System.Collections.IEnumerable)data["names"])list.Add(Convert.ToString(item));
+                }
+                var h=PullDragOffered;if(h!=null)h(id,list.ToArray(),count);
+            }catch{}
+        }
+        void HandlePullDragCommit(byte[] frame){
+            try{
+                var data=new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(Encoding.UTF8.GetString(frame,1,frame.Length-1));
+                if(data==null)return;
+                string id=data.ContainsKey("id")?Convert.ToString(data["id"]):"";
+                bool cancel=data.ContainsKey("cancel")&&data["cancel"] is bool&&(bool)data["cancel"];
+                var h=PullDragCommitted;if(h!=null)h(id,cancel);
+            }catch{}
         }
         // 64KB 流式分块直传：支持最大 10GB 文件包，内存占用恒定，支持随时取消与远控期间自动限速（MB/s）。
         public void SendFileStream(string filePath,Action<long,long> progress=null,int maxMegabytesPerSec=0,CancellationToken token=default(CancellationToken)){

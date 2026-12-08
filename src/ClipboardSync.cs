@@ -62,6 +62,7 @@ namespace TwinLink {
         DateTime appliedAt;
         bool disposed;
         public bool Enabled=true;
+        public Func<ClipContent,bool> CanSend;
         public event Action<ClipContent> LocalChanged;
         public ClipboardSync(){
             hook=new Hook();hook.Update=OnUpdate;
@@ -77,6 +78,8 @@ namespace TwinLink {
             // 自己刚写入的内容会连发多条 WM_CLIPBOARDUPDATE（清空 + 每种格式一次），时间窗内一律当作回声丢弃。
             if(content.Hash==applied&&(DateTime.UtcNow-appliedAt).TotalSeconds<5)return;
             if(content.Hash==sent)return;
+            var filter=CanSend;
+            if(filter!=null&&!filter(content))return;
             sent=content.Hash;
             var handler=LocalChanged;if(handler!=null)handler(content);
         }
@@ -85,7 +88,7 @@ namespace TwinLink {
             // 文件复制走会话内置的文件同步，这里不碰，避免两套逻辑争同一份剪贴板。
             if(ClipNative.IsClipboardFormatAvailable(ClipNative.FileDrop))return null;
             if(ClipNative.IsClipboardFormatAvailable(ClipNative.Exclude))return null;
-            if(!Open())return null;
+            if(!Open(hook.Handle))return null;
             try{
                 if(HistoryExcluded())return null;
                 string text=ReadText();
@@ -101,17 +104,23 @@ namespace TwinLink {
         public void Apply(ClipContent content){
             if(content==null)return;
             // 先记账再写入：随后的 WM_CLIPBOARDUPDATE 会读到同一指纹，从而不再回推给对端。
-            applied=content.Hash;appliedAt=DateTime.UtcNow;
-            if(!Open())throw new InvalidOperationException("系统剪贴板正被其他程序占用。");
+            applied=content.Hash;appliedAt=DateTime.UtcNow;sent=null;
+            // Win32 强制要求：EmptyClipboard + SetClipboardData 必须使用真实窗口句柄（hook.Handle）打开剪贴板！
+            // 传 IntPtr.Zero (NULL) 会导致 EmptyClipboard 将所有者设为 NULL，随后 SetClipboardData 必然失败！
+            if(!Open(hook.Handle))throw new InvalidOperationException("系统剪贴板正被其他程序占用。");
             try{
                 if(!ClipNative.EmptyClipboard())throw new InvalidOperationException("无法清空系统剪贴板。");
                 if(content.Text!=null)SetText(content.Text);
                 if(content.Html!=null)SetBytes(ClipNative.Html,content.Html);
-                if(content.Png!=null)SetBytes(ClipNative.Png,content.Png);
+                if(content.Png!=null){
+                    SetBytes(ClipNative.Png,content.Png);
+                    byte[] dib=PngToDib(content.Png);
+                    if(dib!=null)SetBytes(ClipNative.Bitmap,dib);
+                }
             }finally{ClipNative.CloseClipboard();}
         }
-        static bool Open(){
-            for(int attempt=0;attempt<12;attempt++){if(ClipNative.OpenClipboard(IntPtr.Zero))return true;Thread.Sleep(20);}
+        static bool Open(IntPtr owner){
+            for(int attempt=0;attempt<15;attempt++){if(ClipNative.OpenClipboard(owner))return true;Thread.Sleep(20);}
             return false;
         }
         static bool HistoryExcluded(){
@@ -147,8 +156,26 @@ namespace TwinLink {
             Marshal.Copy(bytes,0,pointer,bytes.Length);ClipNative.GlobalUnlock(memory);
             if(ClipNative.SetClipboardData(format,memory)==IntPtr.Zero){ClipNative.GlobalFree(memory);throw new InvalidOperationException("写入剪贴板失败。");}
         }
+        // 写入 PNG 同时也生成 CF_DIB（去掉 14 字节 BMP 文件头），确保微信、画图、Word 等所有 Windows 程序都能直接 Ctrl+V 粘贴截图。
+        public static byte[] PngToDib(byte[] png){
+            if(png==null||png.Length<8)return null;
+            try{
+                using(var input=new MemoryStream(png))
+                using(var img=Image.FromStream(input))
+                using(var bmp=new Bitmap(img.Width,img.Height,PixelFormat.Format32bppRgb))
+                using(var output=new MemoryStream()){
+                    using(var g=Graphics.FromImage(bmp)){g.Clear(Color.White);g.DrawImage(img,0,0,img.Width,img.Height);}
+                    bmp.Save(output,ImageFormat.Bmp);
+                    byte[] raw=output.ToArray();
+                    if(raw.Length<=14)return null;
+                    byte[] dib=new byte[raw.Length-14];
+                    Buffer.BlockCopy(raw,14,dib,0,dib.Length);
+                    return dib;
+                }
+            }catch{return null;}
+        }
         // 截图类程序常只提供 CF_DIB（没有 14 字节文件头），补头后转 PNG。
-        static byte[] DibToPng(byte[] dib){
+        public static byte[] DibToPng(byte[] dib){
             if(dib==null||dib.Length<40)return null;
             try{
                 int size=BitConverter.ToInt32(dib,0);if(size<40||size>dib.Length)return null;

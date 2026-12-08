@@ -18,22 +18,25 @@ namespace TwinLink {
         readonly TextBox manualHost = new TextBox();
         readonly KawaiiPanel updateBanner = new KawaiiPanel();
         readonly KawaiiButton qualityBtn = new KawaiiButton();
+        readonly KawaiiButton updateIconBtn = new KawaiiButton { Text = "⬆ 更新", Primary = true, AutoSize = true, Visible = false, Padding = new Padding(10, 2, 10, 2), Margin = new Padding(6, 1, 0, 1) };
         readonly System.Windows.Forms.Timer fileMonitor = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly NotifyIcon tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "TwinLink" };
         readonly PrivacyController privacy = new PrivacyController();
         FloatingBarForm floatingBar;
+        UpdateProgressForm activeUpdateDialog;
+        string availableUpdateVersion;
         bool busy, startMinimized, isPreview;
         SessionFilesForm sessionFiles;
         SettingsForm settingsForm;
         AutoFilesService automaticFiles;
         AutoFileConnection fileConnection;
-        string fileSession, filePeer, readyError, localIp, lastConnectFileError;
-        bool fileController, preparingFiles, monitoringFiles, sawStream, previousLive, shuttingDown;
+        string fileSession, filePeer, readyError, localIp, lastConnectFileError, activeStreamTarget;
+        bool fileController, preparingFiles, monitoringFiles, sawStream, previousLive, shuttingDown, manualStoppedFiles;
         bool permissionAttempted, allowExit;
         bool hasComponents, hasSunshinePort;
         AutoPeer[] cachedPeers = new AutoPeer[0];
         int readyTicks;
-        DateTime launchedStream, lastPulse;
+        DateTime launchedStream, lastPulse, lastAutoReconnect;
 
         public Settings CurrentSettings { get { return settings; } }
 
@@ -75,6 +78,9 @@ namespace TwinLink {
             // 2. 本机状态胶囊
             var localBar = new KawaiiPanel { Dock = DockStyle.Fill, Padding = new Padding(14, 7, 10, 8), Margin = new Padding(0, 2, 0, 6), Radius = 16 };
             var localRight = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Color.White, Padding = new Padding(0, 1, 0, 0) };
+            updateIconBtn.Font = new Font(Theme.FontName, 9, FontStyle.Bold);
+            updateIconBtn.Click += (s, e) => StartInteractiveUpdate();
+            localRight.Controls.Add(updateIconBtn);
             localRight.Controls.Add(SmallBtn("新手教程", () => OpenGuide()));
             localRight.Controls.Add(SmallBtn("刷新", async () => await RefreshState()));
             localRight.Controls.Add(SmallBtn("输入 PIN", () => OpenPinDialog(null)));
@@ -428,7 +434,7 @@ namespace TwinLink {
         }
         SessionFilesForm NewFileStatus() {
             var form = new SessionFilesForm(settings.Host, tray.Visible ? tray : null);
-            form.StopRequested += () => EndFiles();
+            form.StopRequested += () => { manualStoppedFiles = true; EndFiles(); };
             form.ProgressChanged += text => {
                 if (floatingBar != null && !floatingBar.IsDisposed) floatingBar.SetTransferProgress(text);
                 if (!String.IsNullOrEmpty(text)) status.Text = text;
@@ -442,8 +448,61 @@ namespace TwinLink {
                     Log(status.Text);
                 }
             };
+            form.UpdateAvailable += ver => ShowReceiveUpdateIcon(ver);
+            form.UpdateDownloadProgress += (done, total) => {
+                if (activeUpdateDialog != null && !activeUpdateDialog.IsDisposed) activeUpdateDialog.ReportProgress(done, total);
+            };
+            form.UpdateReady += ver => {
+                ShowReceiveUpdateIcon(ver);
+                if (activeUpdateDialog != null && !activeUpdateDialog.IsDisposed) activeUpdateDialog.ReportDownloaded(ver);
+            };
+            form.UpdateFailed += err => {
+                if (activeUpdateDialog != null && !activeUpdateDialog.IsDisposed) activeUpdateDialog.ReportError(err);
+            };
             form.FormClosed += (s, e) => { if (shuttingDown && allowExit && !IsDisposed) BeginInvoke((Action)(() => Close())); };
             return form;
+        }
+        public void ShowReceiveUpdateIcon(string version) {
+            if (String.IsNullOrEmpty(version)) return;
+            try {
+                if (new Version(version).CompareTo(new Version(Core.Build)) <= 0) return;
+            } catch { }
+            availableUpdateVersion = version;
+            updateIconBtn.Text = "⬆ 更新 " + version;
+            updateIconBtn.Visible = true;
+            status.Text = "发现新版 v" + version + "，点上方「⬆ 更新」一键升级并自动重启 ♡";
+        }
+        void StartInteractiveUpdate() {
+            if (activeUpdateDialog != null && !activeUpdateDialog.IsDisposed) { activeUpdateDialog.Activate(); return; }
+            bool alreadyStaged = Updater.HasPending();
+            string ver = Updater.PendingVersion() ?? availableUpdateVersion ?? "";
+            if (!alreadyStaged && (sessionFiles == null || sessionFiles.IsDisposed || !sessionFiles.IsEnabled)) {
+                MessageBox.Show(this, "当前远程会话已断开，无法从对方拉取更新。请重新连接后再点击「⬆ 更新」。", "TwinLink 更新提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (var dlg = new UpdateProgressForm(
+                ver,
+                alreadyStaged,
+                () => { if (sessionFiles != null && !sessionFiles.IsDisposed) sessionFiles.RequestUpdate(); },
+                () => RestartIntoNewVersion())) {
+                activeUpdateDialog = dlg;
+                dlg.ShowDialog(this);
+                activeUpdateDialog = null;
+            }
+        }
+        void RestartIntoNewVersion() {
+            try {
+                EndFiles();
+                if (Updater.Apply()) {
+                    allowExit = true;
+                    shuttingDown = true;
+                    try { tray.Visible = false; tray.Dispose(); } catch { }
+                    Application.Exit();
+                    Environment.Exit(0);
+                    return;
+                }
+                MessageBox.Show(this, "自动替换程序文件未完成（请确认程序目录可写且未被杀毒软件拦截）。更新包已保留在程序目录，下次手动重启 TwinLink 时会再次尝试应用。", "TwinLink 更新提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            } catch (Exception ex) { Error(ex); }
         }
         void OpenSessionFiles() {
             if (sessionFiles == null || sessionFiles.IsDisposed) sessionFiles = NewFileStatus();
@@ -506,6 +565,8 @@ namespace TwinLink {
                     "请先在控制端按 Ctrl + Alt + Shift + Q（或点顶部悬浮条「退出远控」）断开当前连接，再反过来连接。");
             }
             settings.Host = Core.ValidateHost(targetHost);
+            activeStreamTarget = settings.Host;
+            manualStoppedFiles = false;
             manualHost.Text = settings.Host;
             string executable = Require("Moonlight"), args = Core.StreamArgs(settings);
             if (settings.Fullscreen) args = args.Replace("--display-mode fullscreen", "--display-mode borderless");
@@ -558,6 +619,9 @@ namespace TwinLink {
                     updateLabel.Text = "✦ 发现对方为旧版 " + peerBuild + "，可一键推送升级到 " + Core.Build;
                     updateBanner.Visible = true;
                     return;
+                }
+                if (peerV.CompareTo(selfV) > 0) {
+                    ShowReceiveUpdateIcon(peerBuild);
                 }
             } catch { }
             updateBanner.Visible = false;
@@ -658,10 +722,45 @@ namespace TwinLink {
                         await fileConnection.Pulse(live);
                         lastPulse = DateTime.UtcNow;
                         previousLive = live;
-                        if (live) status.Text = "远程连接中：顶部悬浮条可开隐私屏/静音，文件可直接拖入或 Ctrl+C/V";
+                        if (live) status.Text = "远程连接中：顶部悬浮条可开隐私屏/静音，剪贴板与文件已自动同步";
                     }
-                } else if (fileSession == null && ++readyTicks % 15 == 0) await ReadyFiles();
+                } else if (fileSession == null) {
+                    // 自愈自动重连：如果 Moonlight 远程画面仍在运行（例如对方刚自动更新重启、网络闪断，或先开了 Moonlight 后开 TwinLink），自动重连 48179/48180 恢复剪贴板与文件通道！
+                    if (!manualStoppedFiles && BridgeDesktop.HasStreamWindow() && (DateTime.UtcNow - lastAutoReconnect).TotalSeconds >= 5) {
+                        string target = !String.IsNullOrEmpty(activeStreamTarget) ? activeStreamTarget : settings.Host;
+                        if (!String.IsNullOrEmpty(target)) {
+                            lastAutoReconnect = DateTime.UtcNow;
+                            await ReconnectFilesForActiveStream(target);
+                        }
+                    } else if (++readyTicks % 15 == 0) {
+                        await ReadyFiles();
+                    }
+                }
             } catch (Exception ex) { Log("文件会话已停止：" + ex.Message); EndFiles(); } finally { monitoringFiles = false; }
+        }
+        async Task ReconnectFilesForActiveStream(string targetHost) {
+            if (preparingFiles || shuttingDown || fileSession != null) return;
+            preparingFiles = true;
+            try {
+                if (automaticFiles == null) automaticFiles = new AutoFilesService(System.Threading.SynchronizationContext.Current, OnFileControl);
+                fileConnection = await automaticFiles.Connect(targetHost);
+                fileSession = fileConnection.Initial.Session;
+                filePeer = fileConnection.Peer;
+                fileController = true;
+                sawStream = true;
+                previousLive = false;
+                launchedStream = DateTime.UtcNow;
+                lastPulse = DateTime.MinValue;
+                await ActivateFiles(fileConnection.Self, filePeer, fileConnection.Initial.Key, true, fileConnection.Initial.Build);
+                if (sessionFiles != null) sessionFiles.SetLive(true);
+                string peerVer = String.IsNullOrEmpty(fileConnection.Initial.Build) ? "未知" : fileConnection.Initial.Build;
+                status.Text = "已自动重连剪贴板与文件通道：对方 " + peerVer + " / 本机 " + Core.Build;
+                Log(status.Text);
+                ShowUpdateBannerIfNeeded(fileConnection.Initial.Build);
+            } catch (Exception ex) {
+                EndFiles();
+                lastConnectFileError = ex.Message;
+            } finally { preparingFiles = false; }
         }
         async Task RefreshState() {
             bool sun = Core.Find("Sunshine", null) != null;
